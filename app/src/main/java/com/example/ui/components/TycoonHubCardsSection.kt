@@ -185,22 +185,22 @@ fun TycoonHubCardsSection(
                 onButtonClick = onNavigateToMap
             )
 
-            // CARD 4: HUMAN RESOURCES
-            val hrLevel = if (hiredManagersCount > 0) hiredManagersCount.coerceIn(1, 8) else 1
+            // CARD 4: R&D & AUTOMATION
+            val rdLevel = unlockedTechCount.coerceIn(1, 10)
             val hrEffPercent = (averageStaffEfficiency * 100).toInt()
             TycoonCard(
-                title = tr("İNSAN KAYNAKLARI", "HUMAN RESOURCES"),
-                level = hrLevel,
-                maxLevel = 8,
-                statusTitle = tr("YÖNETİCİ & VERİMLİLİK", "STAFF & EFFICIENCY"),
-                statusDetail = "$hiredManagersCount/8 " + tr("Müdür", "Managers") + " (%$hrEffPercent " + tr("Verim", "Eff.") + ")",
-                progress = if (hiredManagersCount > 0) (hiredManagersCount / 8f).coerceIn(0.1f, 1f) else 0.15f,
+                title = tr("AR-GE & OTOMASYON", "R&D & AUTOMATION"),
+                level = rdLevel,
+                maxLevel = 10,
+                statusTitle = tr("TEKNOLOJİ & YÖNETİCİ OTOMASYONU", "TECH & MANAGER AUTOMATION"),
+                statusDetail = "$unlockedTechCount " + tr("Lisans", "Licenses") + " • $hiredManagersCount " + tr("Müdür (%$hrEffPercent)", "Mgrs (%$hrEffPercent)"),
+                progress = (unlockedTechCount / 10f).coerceIn(0.15f, 1f),
                 progressColor = Color(0xFF8B5CF6),
                 accentColor = Color(0xFFA78BFA),
-                buttonText = tr("KADROYU YÖNET", "MANAGE HR"),
-                illustrationType = BuildingArtType.HR_HQ,
-                imageRes = R.drawable.bg_menu_hr,
-                onButtonClick = onNavigateToHr
+                buttonText = tr("AR-GE MERKEZİ", "OPEN R&D LAB"),
+                illustrationType = BuildingArtType.LAB,
+                imageRes = R.drawable.bg_ar_ge,
+                onButtonClick = onNavigateToRd
             )
         }
     }

@@ -132,6 +132,17 @@ fun RdLabCenterVisualView(
                 isEnglish = isEnglish
             )
 
+            // --- 1.5 EMBEDDED R&D & QUALITY MANAGER AUTOMATION DRAWER ---
+            ContextualManagerDrawer(
+                domainType = ManagerDomainType.RD_LAB,
+                managers = uiState.managers,
+                playerMoney = pMoney,
+                playerGems = pGems,
+                onIntent = viewModel::handleIntent,
+                customTitleTr = "AR-GE & KALİTE MÜHENDİSLİĞİ YÖNETİCİLERİ",
+                customTitleEn = "R&D & QUALITY ENGINEERING MANAGERS"
+            )
+
             // --- 2. 4 AR-GE ARAŞTIRMA İSTASYONU (4 RESEARCH BAYS) ---
             RdFourSlotsBay(
                 activeEntries = activeEntries,
@@ -175,13 +186,19 @@ fun RdLabCenterVisualView(
                     tech = currentActiveTech,
                     currentLevel = currentLevel,
                     remainingMs = remainingMs,
+                    totalDurationMs = totalDuration,
                     progress = progress,
                     gemCost = gemSkipCost,
+                    playerGems = pGems,
                     slotNumber = (selectedActiveSlotIndex.coerceIn(0, (activeEntries.size - 1).coerceAtLeast(0))) + 1,
                     isEnglish = isEnglish,
                     onSkipWithGems = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.skipResearchWithGems(currentActiveTech.techKey)
+                    },
+                    onReduceOneHourWithAd = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.reduceResearchTimeOneHour(currentActiveTech.techKey)
                     }
                 )
             }
@@ -695,11 +712,14 @@ private fun ActiveResearchHudCard(
     tech: TechItemData,
     currentLevel: Int,
     remainingMs: Long,
+    totalDurationMs: Long = 3_600_000L,
     progress: Float,
     gemCost: Int,
+    playerGems: Int = 0,
     slotNumber: Int,
     isEnglish: Boolean,
-    onSkipWithGems: () -> Unit
+    onSkipWithGems: () -> Unit,
+    onReduceOneHourWithAd: () -> Unit = {}
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -779,37 +799,14 @@ private fun ActiveResearchHudCard(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CurrencyText(
-                    text = "${tr("Kalan Süre:", "Remaining Time:")} ${formatResearchTime(remainingMs)}",
-                    color = Color(0xFFE2E8F0),
-                    fontFamily = RobotoMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.5.sp
-                )
-
-                Button(
-                    onClick = onSkipWithGems,
-                    shape = RoundedCornerShape(6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Rounded.Diamond, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
-                        CurrencyText(
-                            text = "$gemCost 💎 " + tr("Hızlandır", "Speed Up"),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.5.sp,
-                            fontFamily = RobotoMonoFontFamily
-                        )
-                    }
-                }
-            }
+            UniversalTimerSkipController(
+                remainingTimeMs = remainingMs,
+                totalDurationMs = totalDurationMs,
+                playerGems = playerGems,
+                timerLabel = "${tr("Kalan Süre:", "Remaining:")} ${formatResearchTime(remainingMs)}",
+                onSkipWithGems = onSkipWithGems,
+                onReduceOneHourWithAd = onReduceOneHourWithAd
+            )
         }
     }
 }

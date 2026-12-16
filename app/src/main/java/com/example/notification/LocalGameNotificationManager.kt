@@ -149,7 +149,7 @@ object LocalGameNotificationManager {
         val ctx = appContext ?: return
         val triggerTimeMs = System.currentTimeMillis() + (delayHours * 3600 * 1000L)
         val title = "🎯 Günlük Ticaret Görevleri Sizi Bekliyor!"
-        val message = "Günün ticaret hedeflerini tamamlayın, Elmas ve Sezon Pasosu TP'si kazanın!"
+        val message = "Günün 5 stratejik görevini tamamlayın, serinizi koruyun ve Büyük Seri Sandığı ödüllerini kazanın!"
 
         scheduleAlarmNotification(
             context = ctx,

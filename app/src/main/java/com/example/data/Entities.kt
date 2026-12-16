@@ -520,7 +520,9 @@ data class MuseumAuctionEntity(
     val isActive: Boolean = true,
     val description: String,
     @StringRes val descriptionRes: Int = 0,
-    val actionLogs: List<ManagerActionLog> = emptyList()
+    val actionLogs: List<ManagerActionLog> = emptyList(),
+    val purchasedWithDiamonds: Boolean = false,
+    val assignedContextKey: String = ""
 ) {
     val hireGemCost: Int
         get() = getManagerHiringGemCost(id)

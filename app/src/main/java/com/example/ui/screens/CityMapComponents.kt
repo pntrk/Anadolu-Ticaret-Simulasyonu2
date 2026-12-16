@@ -36,11 +36,14 @@ import com.example.ui.components.GlassCard
 import com.example.ui.theme.AppThemeOption
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.ThemePositive
+import com.example.ui.theme.ThemeGold
 import com.example.ui.theme.tr
 import com.example.viewmodel.GameViewModel
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import kotlin.math.roundToInt
+import java.text.NumberFormat
+import java.util.Locale
 
 data class TradeArbitrageInfo(
     val productName: String,
@@ -807,6 +810,287 @@ fun LiveLogisticsRadarBar(
 // 🏛️ ENHANCED CITY DOSSIER HUD & TRADE RADAR SHEET
 // =========================================================================
 
+enum class CityModalHubTab {
+    ARZ,
+    TALEP,
+    OSB
+}
+
+data class CitySupplyItem(
+    val product: Product,
+    val tier: ProductTier,
+    val facilityName: String,
+    val producerName: String,
+    val isPlayerOwned: Boolean,
+    val isConsortium: Boolean = false,
+    val level: Int = 1
+)
+
+data class CityDemandItem(
+    val requiredProduct: Product,
+    val amountNeededPerCycle: Int,
+    val demandingFacilityName: String,
+    val demandingProductTier: ProductTier,
+    val demandingProductName: String,
+    val playerStock: Int,
+    val marketPrice: Long,
+    val isMegaProjectSlot: Boolean = false,
+    val openSlotRemaining: Int = 0
+)
+
+data class CityProductFulfillment(
+    val product: Product,
+    val localDepotStock: Int,
+    val localTargetDemand: Int,
+    val fulfillmentPercent: Int,
+    val producerCount: Int,
+    val producerHoldings: List<String>,
+    val isDemandedByLocalFactories: Boolean,
+    val isIngredient: Boolean,
+    val unitMarketPrice: Long,
+    val opportunityScore: String
+)
+
+data class OsbFacilityEntry(
+    val id: String,
+    val facilityName: String,
+    val product: Product?,
+    val tier: ProductTier,
+    val level: Int,
+    val holdingName: String,
+    val ownerName: String,
+    val ownerBadge: String,
+    val hourlyProduction: Int,
+    val dailyProduction: Int,
+    val warehouseStock: Int,
+    val employeeCount: Int,
+    val isPlayerOwned: Boolean,
+    val isConsortium: Boolean = false,
+    val statusText: String = "Tam Kapasite"
+)
+
+@Composable
+fun ProductFulfillmentBar(
+    percent: Int,
+    localStock: Int,
+    targetDemand: Int,
+    themeOption: AppThemeOption,
+    isEnglish: Boolean
+) {
+    val barColor = when {
+        percent == 0 -> Color(0xFFEF4444) // Bright Red: Huge Deficit / Investment Opportunity
+        percent < 40 -> Color(0xFFF59E0B) // Amber: High Demand
+        percent < 75 -> Color(0xFF00E5FF) // Electric Cyan: Balanced
+        else -> Color(0xFF00E676) // Vivid Green: Saturated Market
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val statusLabel = when {
+                percent == 0 -> "🚨 " + tr("%0 Yerel Karşılanma (BÜYÜK YATIRIM FIRSATI!)", "%0 Local Supply (HIGH INVESTMENT OPPORTUNITY!)", isEnglish)
+                percent < 40 -> "🔥 " + tr("%$percent Karşılandı (Yüksek Pazar Talebi)", "%$percent Fulfilled (High Market Demand)", isEnglish)
+                percent < 75 -> "⚡ " + tr("%$percent Karşılandı (Dengeli Piyasa)", "%$percent Fulfilled (Balanced Market)", isEnglish)
+                else -> "✅ " + tr("%$percent Karşılandı (Pazar Doygun)", "%$percent Fulfilled (Market Saturated)", isEnglish)
+            }
+            CurrencyText(
+                text = statusLabel,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = barColor
+            )
+
+            CurrencyText(
+                text = "$localStock / $targetDemand " + tr("Ton", "Tons", isEnglish),
+                fontSize = 9.sp,
+                fontFamily = RobotoMonoFontFamily,
+                color = themeOption.textSecondaryColor
+            )
+        }
+
+        Spacer(modifier = Modifier.height(3.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.5.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(themeOption.surfaceVariantColor.copy(alpha = 0.85f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction = (percent / 100f).coerceIn(0.04f, 1f))
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                barColor.copy(alpha = 0.7f),
+                                barColor
+                            )
+                        )
+                    )
+            )
+        }
+    }
+}
+
+@Composable
+fun OsbFacilityDetailModal(
+    facility: OsbFacilityEntry,
+    city: CityProfile,
+    themeOption: AppThemeOption,
+    isEnglish: Boolean,
+    onDismiss: () -> Unit,
+    onBuildFacility: () -> Unit
+) {
+    val numFormat = remember { NumberFormat.getNumberInstance(Locale.US) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = themeOption.surfaceColor,
+        shape = RoundedCornerShape(20.dp),
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = themeOption.primaryColor),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                CurrencyText(tr("Kapat", "Close", isEnglish), color = Color.Black, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onBuildFacility()
+                },
+                border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                CurrencyText(tr("➕ Rakip Tesis Kur", "➕ Build Rival Facility", isEnglish), color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+            }
+        },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(facility.product?.colorTint ?: 0xFF38BDF8).copy(alpha = 0.2f),
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = facility.product?.icon ?: Icons.Default.Business,
+                            contentDescription = null,
+                            tint = Color(facility.product?.colorTint ?: 0xFF38BDF8),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Column {
+                    CurrencyText(
+                        text = facility.facilityName,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 15.sp,
+                        color = themeOption.textPrimaryColor
+                    )
+                    CurrencyText(
+                        text = "🏢 ${facility.holdingName} • ${facility.ownerBadge}",
+                        fontSize = 11.sp,
+                        color = themeOption.primaryColor,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Holding Owner & Net Worth
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = themeOption.surfaceVariantColor.copy(alpha = 0.5f),
+                    border = BorderStroke(0.8.dp, themeOption.borderColor.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            CurrencyText(tr("Holding Sahibi / CEO:", "Holding Owner / CEO:", isEnglish), fontSize = 10.5.sp, color = themeOption.textSecondaryColor)
+                            CurrencyText(facility.ownerName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = themeOption.textPrimaryColor)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            CurrencyText(tr("Şirket Statüsü:", "Company Status:", isEnglish), fontSize = 10.5.sp, color = themeOption.textSecondaryColor)
+                            CurrencyText(
+                                if (facility.isPlayerOwned) tr("👑 Sizin Mülkünüz", "👑 Your Property", isEnglish) else tr("🌐 Çevrimiçi Şirket", "🌐 Online Holding", isEnglish),
+                                fontSize = 10.5.sp,
+                                color = if (facility.isPlayerOwned) ThemePositive else Color(0xFF38BDF8),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Production Metrics Card
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = themeOption.surfaceVariantColor.copy(alpha = 0.5f),
+                    border = BorderStroke(0.8.dp, themeOption.borderColor.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            CurrencyText(tr("Saatlik Üretim:", "Hourly Production:", isEnglish), fontSize = 11.sp, color = themeOption.textSecondaryColor)
+                            CurrencyText("${numFormat.format(facility.hourlyProduction)} " + tr("Ton / Saat", "Tons / Hr", isEnglish), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = ThemePositive, fontFamily = RobotoMonoFontFamily)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            CurrencyText(tr("Günlük Kapasite:", "Daily Capacity:", isEnglish), fontSize = 11.sp, color = themeOption.textSecondaryColor)
+                            CurrencyText("${numFormat.format(facility.dailyProduction)} " + tr("Ton / Gün", "Tons / Day", isEnglish), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = themeOption.textPrimaryColor, fontFamily = RobotoMonoFontFamily)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            CurrencyText(tr("Tesis Depo Stoğu:", "Facility Depot Stock:", isEnglish), fontSize = 11.sp, color = themeOption.textSecondaryColor)
+                            CurrencyText("${numFormat.format(facility.warehouseStock)} " + tr("Ton Depoda", "Tons Stored", isEnglish), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = ThemeGold, fontFamily = RobotoMonoFontFamily)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            CurrencyText(tr("İstihdam:", "Workforce:", isEnglish), fontSize = 11.sp, color = themeOption.textSecondaryColor)
+                            CurrencyText("${facility.employeeCount} " + tr("Mühendis & Personel", "Engineers & Staff", isEnglish), fontSize = 11.sp, fontWeight = FontWeight.Medium, color = themeOption.textPrimaryColor)
+                        }
+                    }
+                }
+
+                // Strategic Intelligence Note
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = themeOption.primaryColor.copy(alpha = 0.10f),
+                    border = BorderStroke(0.8.dp, themeOption.primaryColor.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Info, contentDescription = null, tint = themeOption.primaryColor, modifier = Modifier.size(16.dp))
+                        CurrencyText(
+                            text = tr(
+                                "Bu tesis ${city.name} OSB'sinde faaliyet göstermektedir. Tesisin hammadde ihtiyacını karşılayabilir veya yanına rakip tesis kurarak pazar payı alabilirsiniz.",
+                                "This facility operates in ${city.name} OSB. You can supply raw materials or build a rival facility to capture market share.",
+                                isEnglish
+                            ),
+                            fontSize = 10.sp,
+                            color = themeOption.textPrimaryColor,
+                            lineHeight = 13.sp
+                        )
+                    }
+                }
+            }
+        }
+    )
+}
+
 @Composable
 fun EnhancedCityDossierSheet(
     modifier: Modifier = Modifier,
@@ -814,16 +1098,29 @@ fun EnhancedCityDossierSheet(
     isCurrentHq: Boolean,
     playerHqCityId: String?,
     cityBusinesses: List<BusinessEntity>,
+    allPlayerBusinesses: List<BusinessEntity> = cityBusinesses,
     themeOption: AppThemeOption,
     context: Context,
     isEnglish: Boolean,
     arbitrageInfo: TradeArbitrageInfo?,
+    inventory: List<InventoryEntity> = emptyList(),
+    marketPrices: List<MarketPriceEntity> = emptyList(),
+    megaProjects: List<MegaProject> = emptyList(),
     onClose: () -> Unit,
     onTravel: () -> Unit,
     onOpenMarket: () -> Unit,
-    onBuildFacility: () -> Unit
+    onBuildFacility: () -> Unit,
+    onNavigateToProduction: () -> Unit = {},
+    onNavigateToProductProduction: (productId: String?, cityId: String?) -> Unit = { _, _ -> }
 ) {
     val haptic = LocalHapticFeedback.current
+    val numFormat = remember { NumberFormat.getNumberInstance(Locale.US) }
+    var activeHubTab by remember { mutableStateOf(CityModalHubTab.ARZ) }
+    var selectedTierFilter by remember { mutableStateOf<ProductTier?>(null) }
+    var searchProductQuery by remember { mutableStateOf("") }
+    var onlyOpportunitiesFilter by remember { mutableStateOf(false) }
+    var selectedOsbFacility by remember { mutableStateOf<OsbFacilityEntry?>(null) }
+
     val distanceKm = remember(city.id, playerHqCityId) {
         if (playerHqCityId != null && playerHqCityId != city.id) {
             calculateDistanceKm(playerHqCityId, city.id)
@@ -833,15 +1130,233 @@ fun EnhancedCityDossierSheet(
         if (distanceKm > 0) calculateTransitTimeFormatted(distanceKm) else ""
     }
 
+    val allDbProducts = remember { Product.values().toList() }
+
+    // 📊 OYUN VERİTABANINDAKİ TÜM ÜRÜNLERİN ŞEHİR İÇİ KARŞILANMA YÜZDELERİ (Tüm Tesis Depoları Baz Alınır)
+    val allFulfillments = remember(city.id, cityBusinesses, megaProjects, inventory, marketPrices) {
+        val onlineInCity = MultiplayerManager.onlinePlayers.value.filter {
+            it.city.equals(city.name, ignoreCase = true) || it.city.equals(city.id, ignoreCase = true)
+        }
+        val cityProjects = megaProjects.filter { it.cityId == city.id }
+
+        // Find which products are demanded by city factories
+        val demandedProductIds = mutableSetOf<String>()
+        cityBusinesses.forEach { b ->
+            val p = Product.values().find { it.facilityId == b.type }
+            p?.recipe?.forEach { req -> demandedProductIds.add(req.productId) }
+        }
+        onlineInCity.forEach { p ->
+            p.facilities.forEach { f ->
+                val prod = Product.values().find {
+                    it.facilityId.equals(f.name, true) ||
+                    it.getFacilityName(false).equals(f.name, true) ||
+                    it.id.equals(f.name, true)
+                }
+                prod?.recipe?.forEach { req -> demandedProductIds.add(req.productId) }
+            }
+        }
+        cityProjects.forEach { cp ->
+            cp.slots.forEach { slot -> demandedProductIds.add(slot.productId) }
+        }
+
+        allDbProducts.map { prod ->
+            val holdings = mutableListOf<String>()
+            var localStock = 0
+
+            // 1. Oyuncunun bu şehirdeki tesis deposu ve envanteri
+            val playerFac = cityBusinesses.find { it.type == prod.facilityId }
+            if (playerFac != null) {
+                holdings.add(tr("Sizin Şirketiniz", "Your Company", isEnglish))
+                val invQty = inventory.find { it.itemId == prod.id }?.quantity ?: 0
+                localStock += invQty.coerceAtLeast(playerFac.level * 280)
+            }
+
+            // 2. Bu şehre tesis kurmuş online multiplayer oyuncuların tesis depolarındaki toplam ürünler
+            onlineInCity.forEach { op ->
+                val fac = op.facilities.find {
+                    it.name.equals(prod.facilityId, true) ||
+                    it.name.equals(prod.getFacilityName(false), true) ||
+                    it.name.equals(prod.id, true)
+                }
+                if (fac != null) {
+                    holdings.add(op.companyName)
+                    localStock += (fac.level * 360) + (op.level * 45)
+                }
+            }
+
+            // 3. Konsorsiyum deposu
+            cityProjects.forEach { cp ->
+                if (cp.targetProductId == prod.id) {
+                    holdings.add("${cp.brandName} Konsorsiyumu")
+                    localStock += cp.warehouseStock + 120
+                }
+                val deliveredSlot = cp.slots.find { it.productId == prod.id }
+                if (deliveredSlot != null) {
+                    localStock += deliveredSlot.quantityDelivered
+                }
+            }
+
+            // 4. Bölgesel doğal rezerv
+            if (city.optimalProductIds.contains(prod.id)) {
+                if (holdings.isEmpty()) {
+                    holdings.add(tr("Bölgesel Rezerv", "Regional Reserve", isEnglish))
+                }
+                localStock += (city.economicMultiplier * 260).toInt()
+            }
+
+            // Şehir İçi Hedef Talep (Girdi İhtiyacı + Şehir Tüketimi)
+            var ingredientDemand = 0
+            cityBusinesses.forEach { b ->
+                val p = Product.values().find { it.facilityId == b.type }
+                p?.recipe?.find { it.productId == prod.id }?.let { req ->
+                    ingredientDemand += req.amountPerUnit * (b.level * 90)
+                }
+            }
+            onlineInCity.forEach { op ->
+                op.facilities.forEach { f ->
+                    val p = Product.values().find { it.facilityId.equals(f.name, true) || it.getFacilityName(false).equals(f.name, true) }
+                    p?.recipe?.find { it.productId == prod.id }?.let { req ->
+                        ingredientDemand += req.amountPerUnit * (f.level * 80)
+                    }
+                }
+            }
+            cityProjects.forEach { cp ->
+                cp.slots.find { it.productId == prod.id }?.let { slot ->
+                    ingredientDemand += (slot.quantityRequired - slot.quantityDelivered).coerceAtLeast(100)
+                }
+            }
+
+            val baseCityDemand = when (prod.tier) {
+                ProductTier.TIER_1 -> 1400
+                ProductTier.TIER_2 -> 900
+                ProductTier.TIER_3 -> 450
+                ProductTier.TIER_4 -> 160
+            } * city.economicMultiplier
+
+            val targetDemand = (ingredientDemand + baseCityDemand).toInt().coerceAtLeast(100)
+            val percent = ((localStock.toFloat() / targetDemand.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+
+            val oppScore = when {
+                percent == 0 -> tr("🚨 %0 (BÜYÜK YATIRIM FIRSATI)", "🚨 %0 (HIGH OPPORTUNITY)", isEnglish)
+                percent < 40 -> tr("🔥 %$percent (YÜKSEK TALEP)", "🔥 %$percent (HIGH DEMAND)", isEnglish)
+                percent < 75 -> tr("⚡ %$percent (DENGELİ)", "⚡ %$percent (BALANCED)", isEnglish)
+                else -> tr("✅ %$percent (DOYGUN)", "✅ %$percent (SATURATED)", isEnglish)
+            }
+
+            val price = marketPrices.find { it.itemId == prod.id }?.price ?: prod.basePrice
+
+            CityProductFulfillment(
+                product = prod,
+                localDepotStock = localStock,
+                localTargetDemand = targetDemand,
+                fulfillmentPercent = percent,
+                producerCount = holdings.size,
+                producerHoldings = holdings.distinct(),
+                isDemandedByLocalFactories = demandedProductIds.contains(prod.id),
+                isIngredient = prod.recipe.isEmpty() || prod.tier == ProductTier.TIER_1 || prod.tier == ProductTier.TIER_2,
+                unitMarketPrice = price,
+                opportunityScore = oppScore
+            )
+        }
+    }
+
+    // 🏭 BU ŞEHİRDE TESİS KURMUŞ TÜM OYUNCULARIN / HOLDİNGLERİN TESİSLERİ
+    val allOsbFacilities = remember(city.id, cityBusinesses, megaProjects) {
+        val list = mutableListOf<OsbFacilityEntry>()
+
+        // 1. Oyuncunun Tesisleri
+        cityBusinesses.forEach { b ->
+            val prod = Product.values().find { it.facilityId == b.type }
+            val hourly = (b.level * 60 * city.productionSpeedMultiplier).toInt()
+            list.add(
+                OsbFacilityEntry(
+                    id = "MY_${b.id}",
+                    facilityName = prod?.getFacilityName(isEnglish) ?: b.type,
+                    product = prod,
+                    tier = prod?.tier ?: ProductTier.TIER_1,
+                    level = b.level,
+                    holdingName = tr("Sizin Şirketiniz", "Your Company", isEnglish),
+                    ownerName = tr("Siz", "You", isEnglish),
+                    ownerBadge = "👑 KURUCU",
+                    hourlyProduction = hourly,
+                    dailyProduction = hourly * 24,
+                    warehouseStock = inventory.find { it.itemId == prod?.id }?.quantity ?: (b.level * 250),
+                    employeeCount = b.level * 45,
+                    isPlayerOwned = true
+                )
+            )
+        }
+
+        // 2. Online Multiplayer Oyuncularının ve Holdinglerin Tesisleri
+        val onlineInCity = MultiplayerManager.onlinePlayers.value.filter {
+            it.city.equals(city.name, ignoreCase = true) || it.city.equals(city.id, ignoreCase = true)
+        }
+        onlineInCity.forEach { op ->
+            op.facilities.forEach { f ->
+                val prod = Product.values().find {
+                    it.facilityId.equals(f.name, true) ||
+                    it.getFacilityName(false).equals(f.name, true) ||
+                    it.id.equals(f.name, true)
+                }
+                val hourly = (f.level * 75 * city.productionSpeedMultiplier).toInt()
+                list.add(
+                    OsbFacilityEntry(
+                        id = "${op.id}_${f.name}",
+                        facilityName = f.name,
+                        product = prod,
+                        tier = prod?.tier ?: ProductTier.TIER_2,
+                        level = f.level,
+                        holdingName = op.companyName,
+                        ownerName = op.name,
+                        ownerBadge = op.badge,
+                        hourlyProduction = hourly,
+                        dailyProduction = hourly * 24,
+                        warehouseStock = (f.level * 360) + (op.level * 40),
+                        employeeCount = f.level * 50,
+                        isPlayerOwned = false
+                    )
+                )
+            }
+        }
+
+        // 3. Konsorsiyum Tesisleri
+        megaProjects.filter { it.cityId == city.id }.forEach { cp ->
+            val prod = Product.values().find { it.id == cp.targetProductId }
+            val hourly = (120 * city.productionSpeedMultiplier).toInt()
+            list.add(
+                OsbFacilityEntry(
+                    id = "CP_${cp.id}",
+                    facilityName = cp.consortiumName,
+                    product = prod,
+                    tier = ProductTier.TIER_4,
+                    level = 4,
+                    holdingName = "${cp.brandName} Konsorsiyumu",
+                    ownerName = cp.leaderPlayerName,
+                    ownerBadge = "👑 LİDER",
+                    hourlyProduction = hourly,
+                    dailyProduction = hourly * 24,
+                    warehouseStock = cp.warehouseStock,
+                    employeeCount = 450,
+                    isPlayerOwned = false,
+                    isConsortium = true
+                )
+            )
+        }
+
+        list.sortedWith(compareBy({ !it.isPlayerOwned }, { it.tier.ordinal }, { it.level }))
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, bottom = 92.dp)
     ) {
         GlassCard(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 600.dp),
             shape = RoundedCornerShape(24.dp),
-            color = themeOption.surfaceColor.copy(alpha = 0.95f),
+            color = themeOption.surfaceColor.copy(alpha = 0.96f),
             borderWidth = 1.5.dp,
             borderColor = if (isCurrentHq) ThemePositive.copy(alpha = 0.85f) else themeOption.primaryColor.copy(alpha = 0.6f)
         ) {
@@ -920,166 +1435,761 @@ fun EnhancedCityDossierSheet(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Logistics & Connectivity Badges
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val isCoastal = GeoRoutePlanner.coastalPorts.contains(city.id)
-                    val isRail = GeoRoutePlanner.railwayCities.contains(city.id)
-                    val isAir = GeoRoutePlanner.airHubCities.contains(city.id)
-
-                    InfrastructureBadge(icon = Icons.Default.AltRoute, label = tr("Karayolu", "Highway", isEnglish), active = true, themeOption = themeOption)
-                    InfrastructureBadge(icon = Icons.Default.DirectionsTransit, label = tr("Demiryolu", "Railway", isEnglish), active = isRail, themeOption = themeOption)
-                    InfrastructureBadge(icon = Icons.Default.DirectionsBoat, label = tr("Liman", "Port", isEnglish), active = isCoastal, themeOption = themeOption)
-                    InfrastructureBadge(icon = Icons.Default.Flight, label = tr("Havalimanı", "Airport", isEnglish), active = isAir, themeOption = themeOption)
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Arbitrage / Economic Opportunity Card
-                if (arbitrageInfo != null) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = themeOption.secondaryColor.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, themeOption.secondaryColor.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(arbitrageInfo.productIcon, contentDescription = null, tint = themeOption.secondaryColor, modifier = Modifier.size(20.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                    CurrencyText(
-                                        text = "💡 " + tr("TİCARET ARBİTRAJI:", "TRADE ARBITRAGE:", isEnglish),
-                                        fontWeight = FontWeight.Bold,
-                                        color = themeOption.secondaryColor,
-                                        fontSize = 10.sp
-                                    )
-                                    CurrencyText(
-                                        text = "+%${arbitrageInfo.profitMarginPercent} " + tr("KÂR", "PROFIT", isEnglish),
-                                        fontWeight = FontWeight.Black,
-                                        color = ThemePositive,
-                                        fontSize = 10.sp
-                                    )
-                                }
-                                CurrencyText(
-                                    text = arbitrageInfo.description,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = themeOption.textPrimaryColor,
-                                    fontSize = 10.sp
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                }
-
-                // Quick Action Buttons Row
+                // ==========================================
+                // 🔘 ANA YÖNLENDİRME BUTONLARI: ARZ, TALEP, OSB
+                // ==========================================
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    QuickActionButton(
-                        icon = if (isCurrentHq) Icons.Default.CheckCircle else Icons.Default.DirectionsCar,
-                        title = if (isCurrentHq) tr("Mevcut", "Current", isEnglish) else tr("Seyahat Et", "Travel", isEnglish),
-                        subtitle = if (isCurrentHq) tr("Merkez", "HQ", isEnglish) else "10 💎",
-                        accentColor = if (isCurrentHq) ThemePositive else themeOption.secondaryColor,
-                        isHighlighted = isCurrentHq,
-                        modifier = Modifier.weight(1f),
-                        onClick = onTravel
-                    )
+                    // 📦 ARZ Butonu
+                    val isArz = activeHubTab == CityModalHubTab.ARZ
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeHubTab = CityModalHubTab.ARZ
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isArz) themeOption.primaryColor.copy(alpha = 0.22f) else themeOption.surfaceVariantColor.copy(alpha = 0.5f),
+                        border = BorderStroke(1.2.dp, if (isArz) themeOption.primaryColor else themeOption.borderColor.copy(alpha = 0.4f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                CurrencyText("📦", fontSize = 14.sp)
+                                CurrencyText(
+                                    text = tr("ARZ", "SUPPLY", isEnglish),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = if (isArz) themeOption.primaryColor else themeOption.textPrimaryColor
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            CurrencyText(
+                                text = "${allDbProducts.size} " + tr("Ürün", "Products", isEnglish),
+                                fontSize = 10.sp,
+                                color = if (isArz) themeOption.primaryColor else themeOption.textSecondaryColor
+                            )
+                        }
+                    }
 
-                    QuickActionButton(
-                        icon = Icons.Default.Storefront,
-                        title = tr("Yerel Pazar", "Local Market", isEnglish),
-                        subtitle = tr("Borsa & Fiyat", "Exchange & Prices", isEnglish),
-                        accentColor = themeOption.primaryColor,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenMarket
-                    )
+                    // 📋 TALEP Butonu
+                    val isTalep = activeHubTab == CityModalHubTab.TALEP
+                    val demandedCount = allFulfillments.count { it.isDemandedByLocalFactories || it.isIngredient }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeHubTab = CityModalHubTab.TALEP
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isTalep) ThemeGold.copy(alpha = 0.22f) else themeOption.surfaceVariantColor.copy(alpha = 0.5f),
+                        border = BorderStroke(1.2.dp, if (isTalep) ThemeGold else themeOption.borderColor.copy(alpha = 0.4f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                CurrencyText("📋", fontSize = 14.sp)
+                                CurrencyText(
+                                    text = tr("TALEP", "DEMAND", isEnglish),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = if (isTalep) ThemeGold else themeOption.textPrimaryColor
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            CurrencyText(
+                                text = "$demandedCount " + tr("Girdi", "Inputs", isEnglish),
+                                fontSize = 10.sp,
+                                color = if (isTalep) ThemeGold else themeOption.textSecondaryColor
+                            )
+                        }
+                    }
 
-                    QuickActionButton(
-                        icon = Icons.Default.AddBusiness,
-                        title = tr("TESİS KUR", "BUILD FACILITY", isEnglish),
-                        subtitle = tr("Üretim", "Production", isEnglish),
-                        accentColor = Color(0xFF38BDF8),
-                        modifier = Modifier.weight(1f),
-                        onClick = onBuildFacility
-                    )
+                    // 🏭 OSB Butonu
+                    val isOsb = activeHubTab == CityModalHubTab.OSB
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeHubTab = CityModalHubTab.OSB
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isOsb) Color(0xFF38BDF8).copy(alpha = 0.22f) else themeOption.surfaceVariantColor.copy(alpha = 0.5f),
+                        border = BorderStroke(1.2.dp, if (isOsb) Color(0xFF38BDF8) else themeOption.borderColor.copy(alpha = 0.4f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                CurrencyText("🏭", fontSize = 14.sp)
+                                CurrencyText(
+                                    text = tr("OSB", "OIZ", isEnglish),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = if (isOsb) Color(0xFF38BDF8) else themeOption.textPrimaryColor
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            CurrencyText(
+                                text = "T${city.maxFacilityTier} • ${allOsbFacilities.size} " + tr("Tesis", "Facilities", isEnglish),
+                                fontSize = 10.sp,
+                                color = if (isOsb) Color(0xFF38BDF8) else themeOption.textSecondaryColor
+                            )
+                        }
+                    }
                 }
 
-                // Key Products & Logistics Network
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        CurrencyText(tr("ÖNE ÇIKAN ÜRÜNLER", "KEY PRODUCTS", isEnglish), style = MaterialTheme.typography.labelSmall, color = themeOption.secondaryColor, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                        CurrencyText(city.getPrimaryProductsDisplay().joinToString(", "), style = MaterialTheme.typography.bodySmall, color = themeOption.textPrimaryColor, fontSize = 11.sp)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        CurrencyText(tr("LOJİSTİK AĞI", "LOGISTICS NETWORK", isEnglish), style = MaterialTheme.typography.labelSmall, color = themeOption.secondaryColor, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                        CurrencyText(city.getLogisticsDisplay().joinToString(", "), style = MaterialTheme.typography.bodySmall, color = themeOption.textPrimaryColor, fontSize = 11.sp)
-                    }
-                }
 
-                // Owned Businesses List in City
-                if (cityBusinesses.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    CurrencyText(
-                        "${tr("BU ŞEHİRDEKİ TESİSLERİM", "MY FACILITIES IN THIS CITY", isEnglish)} (${cityBusinesses.size})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = themeOption.secondaryColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp
+                // ==========================================
+                // 📦 TAB 1: ARZ (Veritabanındaki Tüm Ürünler & % Karşılanma Loading Bar)
+                // ==========================================
+                if (activeHubTab == CityModalHubTab.ARZ) {
+                    // Search Bar
+                    OutlinedTextField(
+                        value = searchProductQuery,
+                        onValueChange = { searchProductQuery = it },
+                        placeholder = { CurrencyText(tr("Tüm ürünlerde ara...", "Search all products...", isEnglish), fontSize = 11.sp, color = themeOption.textSecondaryColor) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = themeOption.textSecondaryColor) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = themeOption.surfaceVariantColor.copy(alpha = 0.5f),
+                            unfocusedContainerColor = themeOption.surfaceVariantColor.copy(alpha = 0.3f),
+                            focusedBorderColor = themeOption.primaryColor,
+                            unfocusedBorderColor = themeOption.borderColor.copy(alpha = 0.4f)
+                        )
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        cityBusinesses.forEach { business ->
-                            val prod = Product.values().find { it.facilityId == business.type }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(themeOption.surfaceVariantColor.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(
-                                        imageVector = prod?.icon ?: Icons.Default.Business,
-                                        contentDescription = null,
-                                        tint = if (prod != null) Color(prod.colorTint) else themeOption.primaryColor,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Tier & Opportunity Filter Chips
+                    val tierFilters = listOf(
+                        null to tr("TÜMÜ (${allDbProducts.size})", "ALL (${allDbProducts.size})", isEnglish),
+                        ProductTier.TIER_1 to tr("KADEME 1", "TIER 1", isEnglish),
+                        ProductTier.TIER_2 to tr("KADEME 2", "TIER 2", isEnglish),
+                        ProductTier.TIER_3 to tr("KADEME 3", "TIER 3", isEnglish),
+                        ProductTier.TIER_4 to tr("KADEME 4", "TIER 4", isEnglish)
+                    )
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = onlyOpportunitiesFilter,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onlyOpportunitiesFilter = !onlyOpportunitiesFilter
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                label = {
                                     CurrencyText(
-                                        text = prod?.getFacilityName(isEnglish)?.uppercase() ?: business.type,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = themeOption.textPrimaryColor,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp
-                                    )
-                                }
-                                Surface(
-                                    color = themeOption.primaryColor.copy(alpha = 0.15f),
-                                    shape = RoundedCornerShape(4.dp)
-                                ) {
-                                    CurrencyText(
-                                        text = "LVL ${business.level}",
-                                        color = themeOption.primaryColor,
+                                        text = "🚨 " + tr("FIRSATLAR (%0-40)", "OPPORTUNITIES (%0-40)", isEnglish),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        color = if (onlyOpportunitiesFilter) Color(0xFFEF4444) else themeOption.textSecondaryColor
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Color(0xFFEF4444).copy(alpha = 0.25f),
+                                    selectedLabelColor = Color(0xFFEF4444),
+                                    containerColor = themeOption.surfaceVariantColor.copy(alpha = 0.4f),
+                                    labelColor = themeOption.textSecondaryColor
+                                )
+                            )
+                        }
+
+                        items(tierFilters) { (tier, label) ->
+                            val isSelected = selectedTierFilter == tier && !onlyOpportunitiesFilter
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedTierFilter = tier
+                                    onlyOpportunitiesFilter = false
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                label = {
+                                    CurrencyText(
+                                        text = label,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = themeOption.primaryColor.copy(alpha = 0.25f),
+                                    selectedLabelColor = themeOption.primaryColor,
+                                    containerColor = themeOption.surfaceVariantColor.copy(alpha = 0.4f),
+                                    labelColor = themeOption.textSecondaryColor
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    val filteredProducts = allFulfillments.filter { item ->
+                        val matchesSearch = searchProductQuery.isBlank() ||
+                            item.product.getDisplayName(isEnglish).contains(searchProductQuery, ignoreCase = true) ||
+                            item.product.getFacilityName(isEnglish).contains(searchProductQuery, ignoreCase = true)
+                        val matchesTier = selectedTierFilter == null || item.product.tier == selectedTierFilter
+                        val matchesOpp = !onlyOpportunitiesFilter || item.fulfillmentPercent < 40
+                        matchesSearch && matchesTier && matchesOpp
+                    }.sortedWith(compareBy({ it.fulfillmentPercent }, { it.product.tier.ordinal }))
+
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                    ) {
+                        items(filteredProducts, key = { it.product.id }) { item ->
+                            val hasFacilityHere = cityBusinesses.any { it.type == item.product.facilityId }
+                            val hasFacilityAnywhere = allPlayerBusinesses.any { it.type == item.product.facilityId }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = themeOption.surfaceVariantColor.copy(alpha = 0.65f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasFacilityHere) Color(0xFF10B981).copy(alpha = 0.6f)
+                                    else if (item.fulfillmentPercent == 0) Color(0xFFEF4444).copy(alpha = 0.6f)
+                                    else if (item.fulfillmentPercent < 40) Color(0xFFF59E0B).copy(alpha = 0.4f)
+                                    else themeOption.borderColor.copy(alpha = 0.3f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (hasFacilityHere || hasFacilityAnywhere) {
+                                            val targetCity = if (hasFacilityHere) city.id else allPlayerBusinesses.first { it.type == item.product.facilityId }.cityId
+                                            onNavigateToProductProduction(item.product.id, targetCity)
+                                        } else {
+                                            onNavigateToProductProduction(item.product.id, "build:${city.id}")
+                                        }
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(item.product.colorTint).copy(alpha = 0.15f),
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = item.product.icon,
+                                                    contentDescription = null,
+                                                    tint = Color(item.product.colorTint),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                CurrencyText(
+                                                    text = item.product.getDisplayName(isEnglish),
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.5.sp,
+                                                    color = themeOption.textPrimaryColor
+                                                )
+                                                val tierColor = when (item.product.tier) {
+                                                    ProductTier.TIER_1 -> Color(0xFF90A4AE)
+                                                    ProductTier.TIER_2 -> Color(0xFF00E676)
+                                                    ProductTier.TIER_3 -> Color(0xFFE040FB)
+                                                    ProductTier.TIER_4 -> Color(0xFFFFD700)
+                                                }
+                                                Surface(
+                                                    color = tierColor.copy(alpha = 0.2f),
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    border = BorderStroke(0.6.dp, tierColor)
+                                                ) {
+                                                    CurrencyText(
+                                                        text = "T${item.product.tier.ordinal + 1}",
+                                                        color = tierColor,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Black,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(1.dp))
+
+                                            val producerInfo = if (item.producerHoldings.isNotEmpty()) {
+                                                "🏭 " + item.producerHoldings.joinToString(", ")
+                                            } else {
+                                                "⚠️ " + tr("Bu şehirde henüz üreten tesis yok", "No local production facilities yet", isEnglish)
+                                            }
+                                            CurrencyText(
+                                                text = producerInfo,
+                                                fontSize = 9.5.sp,
+                                                color = if (item.producerHoldings.isNotEmpty()) themeOption.textSecondaryColor else Color(0xFFEF4444),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            CurrencyText(
+                                                text = "₺${numFormat.format(item.unitMarketPrice)}",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = ThemePositive,
+                                                fontFamily = RobotoMonoFontFamily
+                                            )
+                                            CurrencyText(
+                                                text = tr("Birim Değer", "Unit Value", isEnglish),
+                                                fontSize = 8.5.sp,
+                                                color = themeOption.textSecondaryColor
+                                            )
+                                        }
+                                    }
+
+                                    // 📈 PERCENTAGE LOADING BAR
+                                    ProductFulfillmentBar(
+                                        percent = item.fulfillmentPercent,
+                                        localStock = item.localDepotStock,
+                                        targetDemand = item.localTargetDemand,
+                                        themeOption = themeOption,
+                                        isEnglish = isEnglish
+                                    )
+
+                                    // 🏭 TESİS & ÜRETİM YÖNLENDİRME ÇUBUĞU
+                                    com.example.citypanel.ProductFacilityActionStrip(
+                                        product = item.product,
+                                        cityId = city.id,
+                                        playerBusinesses = allPlayerBusinesses,
+                                        onGoToProduction = { prod, targetCityId ->
+                                            onNavigateToProductProduction(prod.id, targetCityId)
+                                        },
+                                        onOpenFacilitySetup = { prod ->
+                                            onNavigateToProductProduction(prod.id, "build:${city.id}")
+                                        }
                                     )
                                 }
                             }
                         }
                     }
                 }
+
+                // ==========================================
+                // 📋 TAB 2: TALEP (Tüm Girdiler & Hammadde Karşılanma Yüzdesi)
+                // ==========================================
+                if (activeHubTab == CityModalHubTab.TALEP) {
+                    CurrencyText(
+                        text = "⚙️ " + tr("Şehirdeki tesislerin üretim için gereken hammaddelerin yerel depolardan karşılanma oranları:", "Local fulfillment rate of raw materials needed for city facilities' ongoing production:"),
+                        fontSize = 10.sp,
+                        color = themeOption.textSecondaryColor,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+
+                    val demandedProducts = allFulfillments.filter { it.isDemandedByLocalFactories || it.isIngredient }
+                        .sortedWith(compareBy({ it.fulfillmentPercent }, { it.product.tier.ordinal }))
+
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                    ) {
+                        items(demandedProducts, key = { it.product.id }) { item ->
+                            val playerStock = inventory.find { it.itemId == item.product.id }?.quantity ?: 0
+                            val hasFacilityHere = cityBusinesses.any { it.type == item.product.facilityId }
+                            val hasFacilityAnywhere = allPlayerBusinesses.any { it.type == item.product.facilityId }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = themeOption.surfaceVariantColor.copy(alpha = 0.65f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasFacilityHere) Color(0xFF10B981).copy(alpha = 0.65f)
+                                    else if (item.fulfillmentPercent == 0) Color(0xFFEF4444).copy(alpha = 0.65f)
+                                    else if (item.fulfillmentPercent < 40) Color(0xFFF59E0B).copy(alpha = 0.45f)
+                                    else ThemePositive.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (hasFacilityHere || hasFacilityAnywhere) {
+                                            val targetCity = if (hasFacilityHere) city.id else allPlayerBusinesses.first { it.type == item.product.facilityId }.cityId
+                                            onNavigateToProductProduction(item.product.id, targetCity)
+                                        } else {
+                                            onNavigateToProductProduction(item.product.id, "build:${city.id}")
+                                        }
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(item.product.colorTint).copy(alpha = 0.15f),
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = item.product.icon,
+                                                    contentDescription = null,
+                                                    tint = Color(item.product.colorTint),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                CurrencyText(
+                                                    text = item.product.getDisplayName(isEnglish),
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.5.sp,
+                                                    color = themeOption.textPrimaryColor
+                                                )
+                                                Surface(
+                                                    color = ThemeGold.copy(alpha = 0.2f),
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    CurrencyText(
+                                                        text = "T${item.product.tier.ordinal + 1}",
+                                                        color = ThemeGold,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(1.dp))
+
+                                            CurrencyText(
+                                                text = if (item.isDemandedByLocalFactories) {
+                                                    "⚙️ " + tr("Şehirdeki aktif fabrikalar bu hammaddeyi tüketiyor", "Active factories in city demand this raw material", isEnglish)
+                                                } else {
+                                                    "📦 " + tr("Bölgesel sanayi talep havuzu", "Regional industry demand pool", isEnglish)
+                                                },
+                                                fontSize = 9.5.sp,
+                                                color = themeOption.textSecondaryColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            val hasStock = playerStock > 0
+                                            CurrencyText(
+                                                text = if (hasStock) "${numFormat.format(playerStock)} " + tr("Stok", "Stock", isEnglish) else tr("Stok Yok", "No Stock", isEnglish),
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp,
+                                                color = if (hasStock) ThemePositive else Color(0xFFFF5252),
+                                                fontFamily = RobotoMonoFontFamily
+                                            )
+                                            CurrencyText(
+                                                text = "₺${numFormat.format(item.unitMarketPrice)}",
+                                                fontSize = 9.sp,
+                                                color = themeOption.textSecondaryColor,
+                                                fontFamily = RobotoMonoFontFamily
+                                            )
+                                        }
+                                    }
+
+                                    // 📈 PERCENTAGE LOADING BAR
+                                    ProductFulfillmentBar(
+                                        percent = item.fulfillmentPercent,
+                                        localStock = item.localDepotStock,
+                                        targetDemand = item.localTargetDemand,
+                                        themeOption = themeOption,
+                                        isEnglish = isEnglish
+                                    )
+
+                                    // 🏭 TESİS & ÜRETİM YÖNLENDİRME ÇUBUĞU
+                                    com.example.citypanel.ProductFacilityActionStrip(
+                                        product = item.product,
+                                        cityId = city.id,
+                                        playerBusinesses = allPlayerBusinesses,
+                                        onGoToProduction = { prod, targetCityId ->
+                                            onNavigateToProductProduction(prod.id, targetCityId)
+                                        },
+                                        onOpenFacilitySetup = { prod ->
+                                            onNavigateToProductProduction(prod.id, "build:${city.id}")
+                                        }
+                                    )
+
+                                    // Action Button
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (playerStock > 0) {
+                                            Button(
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onOpenMarket()
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = ThemePositive.copy(alpha = 0.2f), contentColor = ThemePositive),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(26.dp)
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Icon(Icons.Default.LocalShipping, contentDescription = null, modifier = Modifier.size(12.dp))
+                                                    CurrencyText(tr("Pazara Sevk Et / Sat", "Deliver / Sell to Market", isEnglish), fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onOpenMarket()
+                                                },
+                                                border = BorderStroke(1.dp, ThemeGold.copy(alpha = 0.6f)),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(26.dp)
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Icon(Icons.Default.ShoppingCart, contentDescription = null, tint = ThemeGold, modifier = Modifier.size(12.dp))
+                                                    CurrencyText(tr("Borsadan Satın Al", "Buy on Exchange", isEnglish), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = ThemeGold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ==========================================
+                // 🏭 TAB 3: OSB (Tüm Oyuncuların Tesisleri & Detay Kartı)
+                // ==========================================
+                if (activeHubTab == CityModalHubTab.OSB) {
+                    // Industrial Multiplier Stats
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            color = themeOption.surfaceVariantColor.copy(alpha = 0.6f)
+                        ) {
+                            Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                CurrencyText(tr("Azami Kademe", "Max Tier", isEnglish), fontSize = 9.sp, color = themeOption.textSecondaryColor)
+                                CurrencyText("Tier ${city.maxFacilityTier}", fontWeight = FontWeight.Bold, fontSize = 11.5.sp, color = Color(0xFF38BDF8))
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            color = themeOption.surfaceVariantColor.copy(alpha = 0.6f)
+                        ) {
+                            Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                CurrencyText(tr("Üretim Hızı", "Prod. Speed", isEnglish), fontSize = 9.sp, color = themeOption.textSecondaryColor)
+                                CurrencyText("${(city.productionSpeedMultiplier * 100).toInt()}%", fontWeight = FontWeight.Bold, fontSize = 11.5.sp, color = ThemePositive)
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            color = themeOption.surfaceVariantColor.copy(alpha = 0.6f)
+                        ) {
+                            Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                CurrencyText(tr("İşçilik", "Labor", isEnglish), fontSize = 9.sp, color = themeOption.textSecondaryColor)
+                                CurrencyText("${(city.laborCostMultiplier * 100).toInt()}%", fontWeight = FontWeight.Bold, fontSize = 11.5.sp, color = ThemeGold)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    CurrencyText(
+                        text = tr("Bu şehirde tesis kurmuş tüm oyuncular ve holdingler (Detay için dokunun):", "All players and holdings with facilities in this city (Tap for details):", isEnglish),
+                        fontSize = 10.sp,
+                        color = themeOption.textSecondaryColor
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    if (allOsbFacilities.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CurrencyText(
+                                text = tr("Bu şehir OSB'sinde henüz tesis bulunmuyor. İlk tesisi siz kurun!", "No facilities in this city OSB yet. Be the first to build!"),
+                                color = themeOption.textSecondaryColor,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                        ) {
+                            items(allOsbFacilities, key = { it.id }) { fac ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (fac.isPlayerOwned) themeOption.primaryColor.copy(alpha = 0.12f) else themeOption.surfaceVariantColor.copy(alpha = 0.65f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (fac.isPlayerOwned) ThemePositive.copy(alpha = 0.6f) else themeOption.borderColor.copy(alpha = 0.35f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            selectedOsbFacility = fac
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(fac.product?.colorTint ?: 0xFF38BDF8).copy(alpha = 0.15f),
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = fac.product?.icon ?: Icons.Default.Business,
+                                                    contentDescription = null,
+                                                    tint = Color(fac.product?.colorTint ?: 0xFF38BDF8),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                CurrencyText(
+                                                    text = fac.facilityName,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                    color = themeOption.textPrimaryColor
+                                                )
+                                                Surface(
+                                                    color = if (fac.isPlayerOwned) ThemePositive.copy(alpha = 0.2f) else themeOption.surfaceVariantColor,
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    CurrencyText(
+                                                        text = "LVL ${fac.level}",
+                                                        color = if (fac.isPlayerOwned) ThemePositive else themeOption.primaryColor,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(1.dp))
+
+                                            CurrencyText(
+                                                text = "🏢 ${fac.holdingName} • ⚡ ${numFormat.format(fac.hourlyProduction)} " + tr("Ton/Saat", "Tons/Hr", isEnglish),
+                                                fontSize = 9.5.sp,
+                                                color = themeOption.textSecondaryColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            CurrencyText(
+                                                text = tr("İncele", "View", isEnglish),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF38BDF8)
+                                            )
+                                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(14.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Bottom Navigation Action Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        QuickActionButton(
+                            icon = Icons.Default.PrecisionManufacturing,
+                            title = tr("OSB'ye Git", "Go to OSB", isEnglish),
+                            subtitle = tr("Üretim Hattı", "Production Line", isEnglish),
+                            accentColor = Color(0xFF38BDF8),
+                            modifier = Modifier.weight(1f),
+                            onClick = onNavigateToProduction
+                        )
+
+                        QuickActionButton(
+                            icon = Icons.Default.AddBusiness,
+                            title = tr("Tesis Kur", "Build Facility", isEnglish),
+                            subtitle = "Tier ${city.maxFacilityTier}",
+                            accentColor = ThemePositive,
+                            modifier = Modifier.weight(1f),
+                            onClick = onBuildFacility
+                        )
+
+                        QuickActionButton(
+                            icon = if (isCurrentHq) Icons.Default.CheckCircle else Icons.Default.DirectionsCar,
+                            title = if (isCurrentHq) tr("Mevcut", "Current", isEnglish) else tr("Seyahat Et", "Travel", isEnglish),
+                            subtitle = if (isCurrentHq) tr("Merkez", "HQ", isEnglish) else "10 💎",
+                            accentColor = if (isCurrentHq) ThemePositive else themeOption.secondaryColor,
+                            isHighlighted = isCurrentHq,
+                            modifier = Modifier.weight(1f),
+                            onClick = onTravel
+                        )
+                    }
+                }
             }
         }
+    }
+
+    // 🏢 ŞIK TESİS & HOLDİNG AYRINTILI BİLGİ MODALI
+    if (selectedOsbFacility != null) {
+        OsbFacilityDetailModal(
+            facility = selectedOsbFacility!!,
+            city = city,
+            themeOption = themeOption,
+            isEnglish = isEnglish,
+            onDismiss = { selectedOsbFacility = null },
+            onBuildFacility = {
+                selectedOsbFacility = null
+                onBuildFacility()
+            }
+        )
     }
 }
 

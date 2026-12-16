@@ -402,7 +402,7 @@ class EconomicDataStore(val context: Context) {
             marketListingsJson = prefs.getStringSafe("market_listings_json", "[]"),
             playerGuildSharesJson = prefs.getStringSafe("player_guild_shares_json", "{}"),
             playerGuildBuyPricesJson = prefs.getStringSafe("player_guild_buy_prices_json", "{}"),
-            managersJson = prefs.getStringSafe("managers_json", "[]"),
+            managersJson = prefs.getStringSafe("managers_json", "").ifBlank { prefs.getStringSafe("managers", "[]") },
             auctionsJson = prefs.getStringSafe("auctions_json", "[]"),
             dailyQuestStateJson = prefs.getStringSafe("daily_quest_state_json", "{}"),
             megaProjectsJson = prefs.getStringSafe("mega_projects_json", "[]"),
@@ -646,7 +646,9 @@ class EconomicDataStore(val context: Context) {
                         description = log.description,
                         financialImpact = log.financialImpact
                     )
-                }
+                },
+                purchasedWithDiamonds = m.purchasedWithDiamonds || m.isHired,
+                assignedContextKey = m.assignedContextKey
             )
         }
         return AppJson.encodeToString(dtos)
@@ -667,13 +669,25 @@ class EconomicDataStore(val context: Context) {
             if (itemsList.isNotEmpty()) {
                 for (obj in itemsList) {
                     val id = (obj["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: continue
-                    val isHired = (obj["isHired"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
+                    val isHiredRaw = (obj["isHired"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
                         ?: (obj["is_hired"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
                         ?: ((obj["isHired"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { it == "1" || it.equals("true", ignoreCase = true) })
                         ?: ((obj["is_hired"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { it == "1" || it.equals("true", ignoreCase = true) })
                         ?: ((obj["isHired"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull?.let { it == 1 })
                         ?: ((obj["is_hired"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull?.let { it == 1 })
                         ?: false
+                    val isDiamondHired = (obj["purchasedWithDiamonds"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
+                        ?: (obj["purchased_with_diamonds"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
+                        ?: (obj["isPurchasedWithGems"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
+                        ?: (obj["is_purchased_with_gems"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
+                        ?: ((obj["purchasedWithDiamonds"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { it == "1" || it.equals("true", ignoreCase = true) })
+                        ?: ((obj["purchased_with_diamonds"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { it == "1" || it.equals("true", ignoreCase = true) })
+                        ?: false
+                    val assignedKey = (obj["assignedContextKey"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?: (obj["assigned_context_key"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?: (obj["assignedFacilityId"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?: (obj["assigned_facility_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?: ""
                     val level = (obj["level"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull ?: 1
                     val eff = (obj["efficiency"] as? kotlinx.serialization.json.JsonPrimitive)?.doubleOrNull ?: 1.0
                     val sal = (obj["dailySalary"] as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull
@@ -695,6 +709,7 @@ class EconomicDataStore(val context: Context) {
                         val impact = ((lObj["financialImpact"] ?: lObj["financial_impact"]) as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull ?: 0L
                         logs.add(ManagerActionLogDto(logId, ts, lDesc, impact))
                     }
+                    val isHired = isHiredRaw || isDiamondHired || level > 1 || logs.isNotEmpty()
                     savedMap[id] = CompanyManagerDto(
                         id = id,
                         name = name,
@@ -703,10 +718,12 @@ class EconomicDataStore(val context: Context) {
                         level = level,
                         dailySalary = sal,
                         efficiency = eff,
-                        isHired = isHired || level > 1 || logs.isNotEmpty(),
+                        isHired = isHired,
                         isActive = isActive,
                         description = desc,
-                        actionLogs = logs
+                        actionLogs = logs,
+                        purchasedWithDiamonds = isDiamondHired || isHired,
+                        assignedContextKey = assignedKey
                     )
                 }
             } else {
@@ -725,7 +742,7 @@ class EconomicDataStore(val context: Context) {
             val obj = savedMap[defaultMgr.id] ?: return@map defaultMgr
             val level = obj.level.coerceIn(1, 5)
             val savedName = obj.name.trim()
-            val isHired = obj.isHired
+            val isHired = obj.isHired || obj.effectivePurchasedWithDiamonds || level > 1 || obj.actionLogs.isNotEmpty()
             val name = if (savedName.isNotBlank()) savedName else defaultMgr.name
             val title = obj.title.ifBlank { defaultMgr.title }
             val specialty = obj.specialty.ifBlank { defaultMgr.specialty }
@@ -757,7 +774,9 @@ class EconomicDataStore(val context: Context) {
                 isHired = isHired,
                 isActive = obj.isActive,
                 description = description,
-                actionLogs = actionLogs
+                actionLogs = actionLogs,
+                purchasedWithDiamonds = obj.effectivePurchasedWithDiamonds || isHired,
+                assignedContextKey = obj.effectiveAssignedContextKey
             )
         }
     }
@@ -1354,6 +1373,9 @@ class EconomicDataStore(val context: Context) {
         map["save_version"] = curSaveVer
         map["backup_version"] = curSaveVer
         map["saveVersion"] = curSaveVer
+        val managersContent = prefs.getStringSafe("managers_json", "").ifBlank { prefs.getStringSafe("managers", "[]") }
+        map["managers_json"] = managersContent
+        map["managers"] = managersContent
         map["exportedAtMs"] = System.currentTimeMillis()
         
         val jsonObj = anyToJsonElement(map) as? JsonObject
@@ -1481,7 +1503,9 @@ class EconomicDataStore(val context: Context) {
                     "is_sales_exec_active" to KEY_SALES_EXEC_ACTIVE,
                     "is_ipo_active" to KEY_IS_IPO_ACTIVE,
                     "is_data_saved" to KEY_IS_DATA_SAVED,
+                    "isDataSaved" to KEY_IS_DATA_SAVED,
                     "has_set_warehouse" to KEY_HAS_SET_WAREHOUSE,
+                    "hasSetWarehouse" to KEY_HAS_SET_WAREHOUSE,
                     "has_completed_first_trade" to KEY_HAS_COMPLETED_FIRST_TRADE,
                     "is_expert_mode" to KEY_IS_EXPERT_MODE,
                     "is_new_player_guide_completed" to KEY_IS_NEW_PLAYER_GUIDE_COMPLETED,
@@ -1653,6 +1677,7 @@ class EconomicDataStore(val context: Context) {
                 prefs[KEY_SAVE_VERSION] = finalImportedVersion
                 prefs[KEY_SINGLE_CURRENCY_MIGRATED] = true
                 prefs[KEY_IS_DATA_SAVED] = true
+                prefs[KEY_HAS_SET_WAREHOUSE] = true
                 prefs[KEY_LAST_SAVED_TIME] = com.example.data.security.TimeSecurityManager.getSecureCurrentTimeMs()
                 prefs[KEY_LAST_KNOWN_ELAPSED_REALTIME] = android.os.SystemClock.elapsedRealtime()
             }

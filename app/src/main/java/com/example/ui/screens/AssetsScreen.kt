@@ -136,7 +136,14 @@ fun AssetsContent(
     var selectedCityFilter by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
 
+    val cleanInitialCityId = remember(initialCityId) {
+        initialCityId?.removePrefix("build:")?.removePrefix("BUILD:")?.takeIf { it.isNotBlank() }
+    }
+
     LaunchedEffect(initialProductId, initialCityId) {
+        val forceBuildMode = initialCityId?.startsWith("build:", ignoreCase = true) == true
+        val resolvedCityId = initialCityId?.removePrefix("build:")?.removePrefix("BUILD:")?.takeIf { it.isNotBlank() }
+
         if (!initialProductId.isNullOrBlank()) {
             val p = Product.values().find {
                 it.id.equals(initialProductId, ignoreCase = true) ||
@@ -144,12 +151,19 @@ fun AssetsContent(
             }
             if (p != null) {
                 val hasFacility = businesses.any { it.type == p.facilityId }
-                if (hasFacility) {
+                val hasFacilityInTargetCity = resolvedCityId != null && businesses.any {
+                    it.type == p.facilityId && it.cityId.equals(resolvedCityId, ignoreCase = true)
+                }
+
+                if (hasFacility && !forceBuildMode) {
                     showProduceDialogFor = p
                     selectedViewMode = FacilityViewMode.LIST
                     selectedTierFilter = p.tier
+                    if (hasFacilityInTargetCity) {
+                        selectedCityFilter = resolvedCityId
+                    }
                     searchQuery = ""
-                    val cityName = com.example.data.cities.find { it.id.equals(initialCityId, ignoreCase = true) }?.getDisplayName(isEnglish) ?: ""
+                    val cityName = com.example.data.cities.find { it.id.equals(resolvedCityId, ignoreCase = true) }?.getDisplayName(isEnglish) ?: ""
                     val cityPrefix = if (cityName.isNotBlank()) " ($cityName)" else ""
                     SmartNotificationManager.show(
                         "🏭 ${p.getDisplayName(isEnglish)} tesisi$cityPrefix açıldı. Üretime başlayabilirsiniz.",
@@ -157,21 +171,33 @@ fun AssetsContent(
                         NotificationType.INFO
                     )
                 } else {
-                    targetRecommendedCityId = initialCityId
-                    showCityDialogFor = p
-                    selectedViewMode = FacilityViewMode.LIST
-                    selectedTierFilter = p.tier
-                    searchQuery = ""
-                    val targetCityName = com.example.data.cities.find { it.id.equals(initialCityId, ignoreCase = true) }?.getDisplayName(isEnglish) ?: initialCityId.orEmpty()
-                    val cityMsgTr = if (targetCityName.isNotBlank()) "$targetCityName için " else ""
-                    val cityMsgEn = if (targetCityName.isNotBlank()) "for $targetCityName " else ""
-                    SmartNotificationManager.show(
-                        "🎯 Bülten Kâr Fırsatı: ${cityMsgTr}${p.getDisplayName(isEnglish)} üretecek tesis kurun!",
-                        "🎯 Bulletin Profit Opportunity: Build ${p.getDisplayName(isEnglish)} facility ${cityMsgEn}to start producing!",
-                        NotificationType.ALERT
-                    )
+                    if (p.tier == ProductTier.TIER_4) {
+                        SmartNotificationManager.show(
+                            "🏛️ Kademe 4 Mega Tesisleri Konsorsiyum üzerinden kurulur.",
+                            "🏛️ Tier 4 Mega Facilities are established via Consortium.",
+                            NotificationType.ALERT
+                        )
+                        onNavigateToConsortium()
+                    } else {
+                        targetRecommendedCityId = resolvedCityId
+                        showCityDialogFor = p
+                        selectedViewMode = FacilityViewMode.LIST
+                        selectedTierFilter = p.tier
+                        searchQuery = ""
+                        val targetCityName = com.example.data.cities.find { it.id.equals(resolvedCityId, ignoreCase = true) }?.getDisplayName(isEnglish) ?: resolvedCityId.orEmpty()
+                        val cityMsgTr = if (targetCityName.isNotBlank()) "$targetCityName için " else ""
+                        val cityMsgEn = if (targetCityName.isNotBlank()) "for $targetCityName " else ""
+                        SmartNotificationManager.show(
+                            "🏗️ ${cityMsgTr}${p.getFacilityName(isEnglish)} kurulum ekranı açıldı!",
+                            "🏗️ ${p.getFacilityName(isEnglish)} setup ${cityMsgEn}opened!",
+                            NotificationType.INFO
+                        )
+                    }
                 }
             }
+        } else if (!resolvedCityId.isNullOrBlank()) {
+            selectedCityFilter = resolvedCityId
+            selectedViewMode = FacilityViewMode.LIST
         }
     }
 
@@ -356,7 +382,7 @@ fun AssetsContent(
         if (showProduceDialogFor != null) {
             val prod = showProduceDialogFor!!
             val productBusinesses = businesses.filter { it.type == prod.facilityId }
-            val matchingCityBiz = productBusinesses.find { it.cityId.equals(initialCityId, ignoreCase = true) }
+            val matchingCityBiz = productBusinesses.find { it.cityId.equals(cleanInitialCityId, ignoreCase = true) }
             val targetBiz = matchingCityBiz ?: productBusinesses.firstOrNull()
             val producingCityId = targetBiz?.cityId ?: player.currentCity
             ProduceControlDialog(
@@ -470,8 +496,9 @@ fun CitySelectionBuildDialog(
     val isEnglish = isEnglishLanguage()
     val brandColor = Color(product.colorTint)
     val eligibleCities = remember(product, recommendedCityId) {
-        val list = cities.filter { it.canBuildProduct(product) }
-        val baseList = if (list.isNotEmpty()) list else cities
+        val inCodeTurkishCities = cities.filter { !it.isGlobal }
+        val list = inCodeTurkishCities.filter { it.canBuildProduct(product) }
+        val baseList = if (list.isNotEmpty()) list else inCodeTurkishCities
         if (!recommendedCityId.isNullOrBlank()) {
             val rec = baseList.find { it.id.equals(recommendedCityId, ignoreCase = true) }
             if (rec != null) {
@@ -800,6 +827,25 @@ fun ProduceControlDialog(
                         ) {
                             CurrencyText("Tahmini Üretim Süresi:".trAuto(), style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                             CurrencyText(timeFormatted, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = Color(0xFF64FFDA), fontFamily = RobotoMonoFontFamily)
+                        }
+
+                        val hqCity = com.example.data.cities.find { it.id == playerCurrentCity }
+                        val distKm = if (hqCity != null && producingCity != null && hqCity.id != producingCity.id) {
+                            com.example.ui.screens.calculateDistanceKm(hqCity.id, producingCity.id)
+                        } else 0
+                        val transitMin = if (distKm > 0) (distKm / 65).coerceAtLeast(1) else 0
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            CurrencyText("Lojistik Mesafe & Sevkiyat:".trAuto(), style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                            CurrencyText(
+                                if (distKm == 0) "Merkez Şehir (0 km • Anında)".trAuto() else "$distKm km (~$transitMin dk Nakliye)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (distKm == 0) ThemePositive else Color(0xFF38BDF8),
+                                fontFamily = RobotoMonoFontFamily
+                            )
                         }
 
                         Row(
@@ -1541,7 +1587,7 @@ fun NewFacilitySelectionDialog(
                         val ownedCount = businesses.count { it.type == product.facilityId }
                         val canAfford = playerMoney >= product.facilityCost
                         val brandColor = Color(product.colorTint)
-                        val eligibleCities = remember(product) { cities.filter { it.canBuildProduct(product) } }
+                        val eligibleCities = remember(product) { cities.filter { !it.isGlobal && it.canBuildProduct(product) } }
                         val countryFlags = remember(eligibleCities) { eligibleCities.map { it.countryFlag }.distinct() }
                         val cityCount = eligibleCities.size
 

@@ -97,15 +97,19 @@ fun GameTopBar(
     
     val nextDailyRewardRemainingMs by viewModel.nextDailyRewardRemainingMs.collectAsStateWithLifecycle()
     val questState by viewModel.dailyQuestState.collectAsStateWithLifecycle()
-    val hasClaimableQuests = questState.quests.any { it.isCompleted && !it.isClaimed }
+    val hasClaimableQuests = questState.quests.any { it.isCompleted && !it.isClaimed && !questState.claimedQuestIdsToday.contains(it.id) } ||
+        listOf(2, 4, 5).any { req -> questState.completedQuestsCount >= req && !questState.claimedMilestonesToday.contains(req) }
     val haptic = LocalHapticFeedback.current
     val theme = LocalAppThemeOption.current
 
     var showProfileDialog by remember { mutableStateOf(false) }
+    var showCompanyDossierDialog by remember { mutableStateOf(false) }
     var showNotificationDialog by remember { mutableStateOf(false) }
     var showRewardedAdDialog by remember { mutableStateOf(false) }
     var showGemStoreDialog by remember { mutableStateOf(false) }
     var showFinancialSummaryCard by remember { mutableStateOf(false) }
+    var showAchievementsModalTab by remember { mutableStateOf<Int?>(null) }
+    val fullUiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     if (showGemStoreDialog) {
         GemStoreDialog(
@@ -167,7 +171,7 @@ fun GameTopBar(
                     border = BorderStroke(1.dp, ThemeNeonCyan.copy(alpha = 0.4f)),
                     modifier = Modifier.clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showProfileDialog = true
+                        showCompanyDossierDialog = true
                     }
                 ) {
                     Row(
@@ -513,6 +517,13 @@ fun GameTopBar(
                 }
             }
 
+            // TIER 3: COMPACT QUEST CONTRACT, URGENT TENDER & PRESTIGE BADGE STRIP
+            TopBarMiniQuestStrip(
+                viewModel = viewModel,
+                onNavigateRoute = onNavigateRoute,
+                onOpenAchievementsModal = { tab -> showAchievementsModalTab = tab }
+            )
+
             // FINANCIAL SUMMARY CARD (Progressive Disclosure)
             AnimatedVisibility(
                 visible = showFinancialSummaryCard,
@@ -700,6 +711,17 @@ fun GameTopBar(
     }
 
     // DIALOG POPUPS
+    if (showCompanyDossierDialog) {
+        ExecutiveCompanyDossierModal(
+            viewModel = viewModel,
+            onDismiss = { showCompanyDossierDialog = false },
+            onOpenAccountSettings = {
+                showCompanyDossierDialog = false
+                showProfileDialog = true
+            }
+        )
+    }
+
     if (showProfileDialog) {
         TraderProfileDialog(
             player = p,
@@ -739,6 +761,19 @@ fun GameTopBar(
     if (showNotificationDialog) {
         NotificationHistoryDialog(
             onDismiss = { showNotificationDialog = false }
+        )
+    }
+
+    showAchievementsModalTab?.let { tab ->
+        AchievementsAndDominanceModal(
+            initialTab = tab,
+            uiState = fullUiState,
+            onIntent = viewModel::handleIntent,
+            onNavigateRoute = { route ->
+                showAchievementsModalTab = null
+                onNavigateRoute(route)
+            },
+            onDismiss = { showAchievementsModalTab = null }
         )
     }
 }

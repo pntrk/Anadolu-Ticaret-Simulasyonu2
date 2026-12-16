@@ -112,15 +112,39 @@ fun MegaProjectGridItem(
                     }
                 }
 
-                // Brand Subtitle
-                Text(
-                    text = "${project.consortiumName} (${project.brandName})",
-                    color = ThemeGold,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                // Brand Subtitle & Bot/Founder Badge
+                val isBotConsortium = project.id.startsWith("bot-guild") ||
+                    project.leaderPlayerId.endsWith("_leader") ||
+                    project.leaderPlayerId.startsWith("BOT")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${project.consortiumName} (${project.brandName})",
+                        color = ThemeGold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = if (isBotConsortium) Color(0xFF1E293B) else ThemeGold.copy(alpha = 0.15f),
+                        border = BorderStroke(0.8.dp, if (isBotConsortium) ThemeNeonCyan.copy(alpha = 0.5f) else ThemeGold.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = if (isBotConsortium) tr("🏛️ Kurumsal", "🏛️ Corporate") else "👤 ${project.leaderPlayerName.take(10)}",
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isBotConsortium) ThemeNeonCyan else ThemeGold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        )
+                    }
+                }
 
                 // Visual Preview Box
                 Box(
@@ -285,16 +309,16 @@ fun MegaProjectGridItem(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(8.dp),
-                    color = if (openSlotsCount > 0) ThemeNeonCyan.copy(alpha = 0.18f) else Color(0xFF1E293B),
-                    border = BorderStroke(1.dp, if (openSlotsCount > 0) ThemeNeonCyan else Color(0xFF334155))
+                    color = if (openSlotsCount > 0) Color(0xFF10B981).copy(alpha = 0.18f) else Color(0xFF1E293B),
+                    border = BorderStroke(1.dp, if (openSlotsCount > 0) Color(0xFF10B981) else Color(0xFF334155))
                 ) {
                     Box(
                         modifier = Modifier.padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (openSlotsCount > 0) tr("🤝 Projeye Katıl & İncele", "🤝 Join & Inspect") else tr("📋 Projeyi İncele", "📋 Inspect Project"),
-                            color = if (openSlotsCount > 0) ThemeNeonCyan else Color.White,
+                            text = if (openSlotsCount > 0) tr("✍️ Açık Sözleşme İlanını Seç ($openSlotsCount İlan)", "✍️ Select Open Contract ($openSlotsCount Bids)") else tr("📋 Sözleşme & Proje Özeti", "📋 Contract & Project Summary"),
+                            color = if (openSlotsCount > 0) Color(0xFF34D399) else Color.White,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold
                         )

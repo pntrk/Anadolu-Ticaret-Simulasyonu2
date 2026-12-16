@@ -26,7 +26,17 @@ data class ForeclosureAuction(
     val reason: String,
     val endsAtMs: Long,
     val isSettled: Boolean = false
-)
+) {
+    val cityName: String
+        get() = cities.find { it.id.equals(cityId, ignoreCase = true) }?.name ?: cityId
+
+    val facilityName: String
+        get() = Product.values().find { it.facilityId == facilityType || it.id == facilityType }?.getFacilityName(false)
+            ?: facilityType
+
+    val facilityLevel: Int
+        get() = level
+}
 
 /**
  * İcralık tesislerin ve açık artırma süreçlerinin yönetildiği singleton nesne.
@@ -85,19 +95,24 @@ object ForeclosureManager {
         val countToGenerate = Random.nextInt(2, 4) // 2 veya 3 adet
         val newAuctions = mutableListOf<ForeclosureAuction>()
 
+        val activeTurkishCityIds = cities.filter { !it.isGlobal }.map { it.id }
+
         for (i in 0 until countToGenerate) {
             val product = availableProducts.random()
             val bot = if (bots.isNotEmpty()) bots.random() else null
 
             val ownerId = bot?.id ?: "BOT-${Random.nextInt(100, 999)}"
             val ownerName = bot?.companyName ?: "Tasfiye Halinde Şirket A.Ş."
-            val city = bot?.cityId ?: "istanbul"
+            val eligibleCityIds = cities.filter { !it.isGlobal && it.canBuildProduct(product) }.map { it.id }.ifEmpty { activeTurkishCityIds }
+            val rawBotCity = bot?.cityId ?: ""
+            val city = if (rawBotCity in eligibleCityIds) rawBotCity else eligibleCityIds.randomOrNull() ?: "istanbul"
             val facilityLvl = Random.nextInt(1, 4) // 1 ile 3 seviye arası
 
-            // buyoutPrice = Product.facilityCost * level * 0.45
-            val calculatedBuyout = (product.facilityCost * facilityLvl * 0.45).toLong().coerceAtLeast(20_000L)
-            val startingBid = (calculatedBuyout * 0.40).toLong().coerceAtLeast(10_000L)
-            val durationSeconds = Random.nextLong(180, 360) // 3 - 6 dakika taze müzayede
+            // İcralık tesis başlangıç fiyatı gerçek değerinin %50'si (Stage 6 & 9)
+            val fullValuation = (product.facilityCost * facilityLvl).coerceAtLeast(100_000L)
+            val startingBid = (fullValuation * 0.50).toLong().coerceAtLeast(25_000L)
+            val calculatedBuyout = (fullValuation * 0.80).toLong().coerceAtLeast(startingBid + 25_000L)
+            val durationSeconds = Random.nextLong(240, 480) // 4 - 8 dakika taze müzayede
 
             val auction = ForeclosureAuction(
                 id = "AUC-${UUID.randomUUID().toString().take(8).uppercase()}",

@@ -148,6 +148,7 @@ fun DashboardScreen(
     var showNewsBulletinDialog by remember { mutableStateOf(false) }
     var showAntiqueMuseumDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
+    var showCompanyDossierDialog by remember { mutableStateOf(false) }
     var showExitSaveDialog by remember { mutableStateOf(false) }
     var lockedFeatureDialogInfo by remember { mutableStateOf<FeatureLockInfo?>(null) }
     var googleAuthRequiredFeature by remember { mutableStateOf<String?>(null) }
@@ -232,8 +233,8 @@ fun DashboardScreen(
                     cash = cash,
                     deposit = deposit,
                     dailyIncome = dailyIncome,
-                    onProfileClick = { showProfileDialog = true },
-                    onBalanceSheetClick = { onNavigateToStatistics() }
+                    onProfileClick = { showCompanyDossierDialog = true },
+                    onBalanceSheetClick = { showCompanyDossierDialog = true }
                 )
             }
         }
@@ -417,7 +418,36 @@ fun DashboardScreen(
             }
         }
 
-
+        // 0.3 KOMPAKT GÖREV KONTRATLARI, BÖLGESEL HAKİMİYET VE BAŞARIM ROZET MERKEZİ
+        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+            com.example.ui.components.DashboardCompactQuestHubCard(
+                uiState = uiState,
+                viewModel = viewModel,
+                onIntent = onIntent,
+                onNavigateRoute = { route ->
+                    when {
+                        route.startsWith("production") -> {
+                            val prodId = Regex("productId=([^&]+)").find(route)?.groupValues?.getOrNull(1)
+                            val cId = Regex("cityId=([^&]+)").find(route)?.groupValues?.getOrNull(1)
+                            if (cId != null && onNavigateToFacilityWithCity != null) {
+                                onNavigateToFacilityWithCity(prodId, cId)
+                            } else {
+                                onNavigateToProduction(prodId)
+                            }
+                        }
+                        route == "market" -> onNavigateToMarket()
+                        route == "borsa" -> onNavigateToBorsa()
+                        route == "inventory" -> onNavigateToInventory()
+                        route == "bank" -> onNavigateToBank()
+                        route == "rd" -> onNavigateToRd()
+                        route == "hr" -> onNavigateToHr()
+                        route == "megaproject" -> onNavigateToMegaProject()
+                        route == "map" -> onNavigateToMap()
+                        else -> onNavigateToMap()
+                    }
+                }
+            )
+        }
 
         // 2. Canlı Piyasa Radarı (Şirket Özetinin Hemen Altında - Sadece Seviye 4 ve üstü için)
         if ((player?.level ?: 1) > 3) {
@@ -647,10 +677,10 @@ fun DashboardScreen(
                         onNavigateToMegaProject
                     ),
                     DashboardMenuButton(
-                        tr("İ.K.", "HR", isEng),
-                        R.drawable.bg_menu_hr,
-                        GameFeature.HR_MANAGERS,
-                        onNavigateToHr
+                        tr("Borsa", "Exchange", isEng),
+                        R.drawable.ic_tab_marketplace,
+                        null,
+                        onNavigateToBorsa
                     ),
                     DashboardMenuButton(
                         tr("Ar-Ge", "R&D", isEng),
@@ -840,6 +870,17 @@ fun DashboardScreen(
         AntiqueMuseumDialog(
             viewModel = viewModel,
             onDismiss = { showAntiqueMuseumDialog = false }
+        )
+    }
+
+    if (showCompanyDossierDialog) {
+        com.example.ui.components.ExecutiveCompanyDossierModal(
+            viewModel = viewModel,
+            onDismiss = { showCompanyDossierDialog = false },
+            onOpenAccountSettings = {
+                showCompanyDossierDialog = false
+                showProfileDialog = true
+            }
         )
     }
 

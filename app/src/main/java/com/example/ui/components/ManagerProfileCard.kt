@@ -851,26 +851,26 @@ fun getManagerTemplateDrawable(manager: CompanyManager): Int {
     val hash = Math.abs(nameSeed.hashCode())
 
     return if (isFemale) {
-        val index = (hash % 4) + 7 // k7 .. k10
+        val index = (hash % 10) + 1 // k1 .. k10
         getFemaleTemplateResource(index)
     } else {
-        val index = (hash % 6) + 1 // e1 .. e6
+        val index = (hash % 10) + 1 // e1 .. e10
         getMaleTemplateResource(index)
     }
 }
 
 fun getFemaleTemplateResource(index: Int): Int {
     return when (index) {
-        7 -> R.drawable.k7
-        8 -> R.drawable.k8
-        9 -> R.drawable.k9
-        10 -> R.drawable.k10
         1 -> R.drawable.k1
         2 -> R.drawable.k2
         3 -> R.drawable.k3
         4 -> R.drawable.k4
         5 -> R.drawable.k5
         6 -> R.drawable.k6
+        7 -> R.drawable.k7
+        8 -> R.drawable.k8
+        9 -> R.drawable.k9
+        10 -> R.drawable.k10
         else -> R.drawable.k7
     }
 }
@@ -883,6 +883,10 @@ fun getMaleTemplateResource(index: Int): Int {
         4 -> R.drawable.e4
         5 -> R.drawable.e5
         6 -> R.drawable.e6
+        7 -> R.drawable.e7
+        8 -> R.drawable.e8
+        9 -> R.drawable.e9
+        10 -> R.drawable.e10
         else -> R.drawable.e1
     }
 }

@@ -304,8 +304,18 @@ data class CompanyManagerDto(
     @SerialName("isHired") val isHired: Boolean = false,
     @SerialName("isActive") val isActive: Boolean = true,
     @SerialName("description") val description: String = "",
-    @SerialName("actionLogs") val actionLogs: List<ManagerActionLogDto> = emptyList()
-)
+    @SerialName("actionLogs") val actionLogs: List<ManagerActionLogDto> = emptyList(),
+    @SerialName("purchasedWithDiamonds") val purchasedWithDiamonds: Boolean = false,
+    @SerialName("isPurchasedWithGems") val isPurchasedWithGems: Boolean? = null,
+    @SerialName("assignedFacilityId") val assignedFacilityId: String? = null,
+    @SerialName("assignedContextKey") val assignedContextKey: String = ""
+) {
+    val effectivePurchasedWithDiamonds: Boolean
+        get() = purchasedWithDiamonds || (isPurchasedWithGems == true) || isHired || level > 1
+
+    val effectiveAssignedContextKey: String
+        get() = assignedContextKey.ifBlank { assignedFacilityId.orEmpty() }
+}
 
 @Serializable
 data class AuctionDto(

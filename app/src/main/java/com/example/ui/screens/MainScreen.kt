@@ -153,7 +153,6 @@ fun MainScreen(gameViewModel: GameViewModel) {
                 NavItem("megaproject", "Consortium", Icons.Default.Groups),
                 NavItem("market", "Market", Icons.Default.ShoppingCart),
                 NavItem("borsa", "Exchange", Icons.AutoMirrored.Filled.ShowChart),
-                NavItem("hr", "HR", Icons.Default.People),
                 NavItem("rd", "R&D", Icons.Default.Science),
                 NavItem("statistics", "Report", Icons.Default.BarChart),
                 NavItem("social", "Leaderboard", Icons.Default.Public)
@@ -166,7 +165,6 @@ fun MainScreen(gameViewModel: GameViewModel) {
                 NavItem("megaproject", "Konsorsiyum", Icons.Default.Groups),
                 NavItem("market", "Pazar", Icons.Default.ShoppingCart),
                 NavItem("borsa", "Borsa", Icons.AutoMirrored.Filled.ShowChart),
-                NavItem("hr", "İ.K.", Icons.Default.People),
                 NavItem("rd", "AR-GE", Icons.Default.Science),
                 NavItem("statistics", "Rapor", Icons.Default.BarChart),
                 NavItem("social", "Liderlik Tablosu", Icons.Default.Public)
@@ -385,7 +383,7 @@ fun MainScreen(gameViewModel: GameViewModel) {
                         )
                     }
                     composable("map") {
-                        CityMapScreen(
+                        TurkeyMapScreen(
                             uiState = uiState,
                             onIntent = gameViewModel::handleIntent,
                             viewModel = gameViewModel,
@@ -397,7 +395,10 @@ fun MainScreen(gameViewModel: GameViewModel) {
                                 }
                             },
                             onNavigateToBorsa = { navController.navigate("borsa") { launchSingleTop = true } },
-                            onNavigateToProduction = { navController.navigate("production") { launchSingleTop = true } },
+                            onNavigateToProduction = { productId, cityId ->
+                                val route = "production" + (if (productId != null) "?productId=$productId" + (if (cityId != null) "&cityId=$cityId" else "") else if (cityId != null) "?cityId=$cityId" else "")
+                                navController.navigate(route) { launchSingleTop = true }
+                            },
                             onNavigateToHr = { navController.navigate("hr") { launchSingleTop = true } },
                             onNavigateToBank = { navController.navigate("bank") { launchSingleTop = true } }
                         )
@@ -534,6 +535,10 @@ fun MainScreen(gameViewModel: GameViewModel) {
 
                 ParticleSystem()
 
+                com.example.ui.components.FloatingRewardOverlay(
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+
                 // Google Play In-App Update Downloaded Banner
                 val isUpdateDownloaded by com.example.utils.InAppUpdateManager.isUpdateDownloaded.collectAsStateWithLifecycle()
                 if (isUpdateDownloaded) {
@@ -615,6 +620,14 @@ fun MainScreen(gameViewModel: GameViewModel) {
                     onDismiss = { gameViewModel.dismissOfflineEarningsDialog() },
                     onDoubleWithGems = { gameViewModel.claimOfflineBonusWithGems(2) },
                     onDoubleBonusClaim = { gameViewModel.claimOfflineBonusWithAd() }
+                )
+            }
+
+            val levelUpCelebration by gameViewModel.levelUpCelebrationEvent.collectAsStateWithLifecycle()
+            levelUpCelebration?.let { celebrationData ->
+                com.example.ui.components.GrandLevelUpCelebrationModal(
+                    data = celebrationData,
+                    onDismiss = { gameViewModel.dismissLevelUpCelebration() }
                 )
             }
 

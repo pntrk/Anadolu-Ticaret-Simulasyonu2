@@ -264,6 +264,17 @@ fun OsbIsometricZoneView(
             isEnglish = isEnglish
         )
 
+        // 3.5 Embedded Facility & Maintenance Manager Automation Drawer
+        ContextualManagerDrawer(
+            domainType = ManagerDomainType.FACILITY,
+            managers = managers,
+            playerMoney = player?.money ?: 0L,
+            playerGems = player?.gems ?: 0,
+            onIntent = onIntent,
+            customTitleTr = "TESİS & BAKIM OTOMASYON YÖNETİCİLERİ",
+            customTitleEn = "FACILITY & MAINTENANCE AUTOMATION MANAGERS"
+        )
+
         // 4. Live Active & Automated Productions Overview (Shows ALL active productions with NO 5-facility cap)
         OsbActiveAndAutomatedProductionsPreview(
             businesses = businesses,
@@ -282,7 +293,7 @@ fun OsbIsometricZoneView(
             }
         )
 
-        // 4. Ultra-Realistic 2.5D OSB Ground Platform Canvas & Parcel Grid
+        // 5. Ultra-Realistic 2.5D OSB Ground Platform Canvas & Parcel Grid
         OsbGround25DPlatform(
             slots = displayedSlots,
             productionProgress = productionProgress,
@@ -303,6 +314,48 @@ fun OsbIsometricZoneView(
                 viewModel.skipProductionWithGems(prod.id)
             }
         )
+
+        // 6. Unified Production + Local Stock & Quality Cards for Owned Facilities
+        if (filteredBusinesses.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = tr("🏭 BİRLEŞİK TESİS ÜRETİM, DEPO & KALİTE PANELLERİ", "🏭 UNIFIED FACILITY PRODUCTION, STOCK & QUALITY PANELS", isEnglish),
+                color = ThemeNeonCyan,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Black,
+                fontFamily = RobotoMonoFontFamily
+            )
+            filteredBusinesses.forEach { biz ->
+                val prod = Product.values().find { it.facilityId == biz.type || it.id == biz.type }
+                if (prod != null) {
+                    val activeProd = activeProductions.find {
+                        it.facilityId == prod.facilityId || it.productId == prod.id || it.businessId == biz.id
+                    }
+                    val totalDur = activeProd?.totalDurationMs ?: (productionDurations[prod.id] ?: prod.tier.baseDurationMs)
+                    val curProg = productionProgress[prod.id] ?: (activeProd?.getProgress() ?: 0f)
+                    val remMs = ((1f - curProg).coerceIn(0f, 1f) * totalDur).toLong()
+                    UnifiedProductionStockCard(
+                        business = biz,
+                        product = prod,
+                        activeProduction = activeProd,
+                        productionProgress = curProg,
+                        remainingTimeMs = remMs,
+                        managers = managers,
+                        playerMoney = player?.money ?: 0L,
+                        playerGems = player?.gems ?: 0,
+                        playerHqCityId = player?.currentCity ?: "istanbul",
+                        viewModel = viewModel,
+                        onStartProductionClick = { onOpenProduceDialog(prod) },
+                        onInstantSkipTimer = { _ ->
+                            viewModel.skipProductionWithGems(prod.id)
+                        },
+                        onReduceOneHourTimer = {
+                            viewModel.reduceProductionTimeOneHour(prod.id)
+                        }
+                    )
+                }
+            }
+        }
     }
 
     // Detailed Interactive Facility Management Modal Dialog
@@ -2706,6 +2759,28 @@ fun OsbFacilityDetailDialog(
                         wearLevel = business.wearLevel
                     )
 
+                    // 4-Node Visual Supply Chain Pipeline (R&D -> Facility -> Raw Material & Logistics -> Output)
+                    VisualSupplyChainPipeline(
+                        selectedProduct = product,
+                        viewModel = viewModel,
+                        businesses = uiState.businesses,
+                        inventory = uiState.inventoryState.items,
+                        playerCityId = player?.currentCity ?: "istanbul",
+                        onSelectProduct = {},
+                        onNavigateToRd = onNavigateToRd,
+                        onBuildOrOpenFacility = { onProduceClick() },
+                        onProcureMissingMaterials = { onProduceClick() }
+                    )
+
+                    // Embedded Facility Manager Automation Drawer
+                    ContextualManagerDrawer(
+                        domainType = ManagerDomainType.FACILITY,
+                        managers = uiState.managers,
+                        playerMoney = player?.money ?: 0L,
+                        playerGems = player?.gems ?: 0,
+                        onIntent = viewModel::handleIntent
+                    )
+
                     // 1. Live Production or Construction Card
                     if (business.isConstructing) {
                         val now = currentTimeMs
@@ -2777,39 +2852,18 @@ fun OsbFacilityDetailDialog(
                                     color = Color(0xFF94A3B8)
                                 )
 
-                                Button(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                UniversalTimerSkipController(
+                                    remainingTimeMs = remainingMs,
+                                    totalDurationMs = totalDurationMs,
+                                    playerGems = player?.gems ?: 0,
+                                    timerLabel = tr("🏗️ İnşaat Süresi", "🏗️ Construction Timer", isEnglish),
+                                    onSkipWithGems = {
                                         viewModel.handleIntent(GameIntent.SpeedUpBusinessConstructionWithGems(business.id))
                                     },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFFD97706),
-                                        contentColor = Color.White
-                                    ),
-                                    border = BorderStroke(1.dp, Color(0xFFFDE68A)),
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.FlashOn,
-                                            contentDescription = null,
-                                            tint = ThemeGold,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = tr("⚡ $diamondCost 💎 ile Hemen Tamamla", "⚡ Instant Complete ($diamondCost 💎)", isEnglish),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Black,
-                                            fontFamily = RobotoMonoFontFamily,
-                                            color = Color.White
-                                        )
+                                    onReduceOneHourWithAd = {
+                                        viewModel.reduceBusinessConstructionOrUpgradeOneHour(business.id)
                                     }
-                                }
+                                )
                             }
                         }
                     } else {
@@ -2953,39 +3007,18 @@ fun OsbFacilityDetailDialog(
                                         }
                                     }
 
-                                    Button(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    UniversalTimerSkipController(
+                                        remainingTimeMs = remainingTimeMs,
+                                        totalDurationMs = totalDur,
+                                        playerGems = player?.gems ?: 0,
+                                        timerLabel = tr("⚡ Üretim Süresi", "⚡ Production Timer", isEnglish),
+                                        onSkipWithGems = {
                                             viewModel.skipProductionWithGems(product.id)
                                         },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF7C3AED),
-                                            contentColor = Color.White
-                                        ),
-                                        border = BorderStroke(1.dp, Color(0xFFA78BFA)),
-                                        shape = RoundedCornerShape(6.dp),
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.FlashOn,
-                                                contentDescription = null,
-                                                tint = ThemeGold,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = tr("⚡ ELMASLA ANINDA BİTİR (-$skipCost 💎)", "⚡ INSTANT FINISH WITH GEMS (-$skipCost 💎)", isEnglish),
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Black,
-                                                fontFamily = RobotoMonoFontFamily,
-                                                color = Color.White
-                                            )
+                                        onReduceOneHourWithAd = {
+                                            viewModel.reduceProductionTimeOneHour(product.id)
                                         }
-                                    }
+                                    )
                                 } else {
                                     // Idle Production Specifications Card
                                     Surface(
@@ -3406,39 +3439,18 @@ fun OsbFacilityDetailDialog(
                                 trackColor = Color(0xFF0D131F)
                             )
 
-                            Button(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            UniversalTimerSkipController(
+                                remainingTimeMs = remainingMs,
+                                totalDurationMs = totalDurationMs,
+                                playerGems = player?.gems ?: 0,
+                                timerLabel = tr("⏳ Yükseltme Süresi", "⏳ Upgrade Timer", isEnglish),
+                                onSkipWithGems = {
                                     viewModel.handleIntent(GameIntent.SpeedUpBusinessUpgradeWithGems(business.id))
                                 },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF0284C7),
-                                    contentColor = Color.White
-                                ),
-                                border = BorderStroke(1.dp, Color(0xFF38BDF8)),
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.FlashOn,
-                                        contentDescription = null,
-                                        tint = ThemeGold,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = tr("⚡ $diamondCost 💎 ile Hemen Tamamla", "⚡ Instant Complete ($diamondCost 💎)", isEnglish),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Black,
-                                        fontFamily = RobotoMonoFontFamily,
-                                        color = Color.White
-                                    )
+                                onReduceOneHourWithAd = {
+                                    viewModel.reduceBusinessConstructionOrUpgradeOneHour(business.id)
                                 }
-                            }
+                            )
                         }
                     }
                 } else {

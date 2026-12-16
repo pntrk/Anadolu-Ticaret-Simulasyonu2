@@ -138,6 +138,8 @@ fun GameViewModel.sellFacilityStockOnBorsa(facilityId: Any, itemId: String = "",
             repository.updatePlayer(p.copy(money = p.money + earned))
         }
         onGoodsSoldForBulletin(baseId, biz.cityId, sellQty)
+        updateDailyQuestProgress(QuestType.BORSA_TRADE, 1L)
+        updateDailyQuestProgress(QuestType.SELL_COMMODITY, sellQty.toLong())
         saveEconomicDataToDataStore()
         SmartNotificationManager.show(
             "💰 $sellQty Ton [${bizQuality.starsText}] ${prod?.getDisplayName() ?: baseId} borsada satıldı! (+₳${com.example.ui.components.formatCredit(earned)})",
@@ -435,6 +437,7 @@ fun GameViewModel.depositMoney(amount: Long, isSilent: Boolean = false) {
         }
         updateDailyBankingMetrics()
         if (!isSilent) {
+            updateDailyQuestProgress(QuestType.BANK_DEPOSIT, amount)
             SmartNotificationManager.show(
                 "Mevduat Yatırıldı! -₳${com.example.ui.components.formatCredit(amount)}",
                 "Deposit Made! -₳${com.example.ui.components.formatCredit(amount)}",
@@ -941,15 +944,13 @@ fun GameViewModel.joinConsortiumSlot(projectId: String, slotId: String, playerId
     val finalId = if (playerId.isNotBlank() && playerId != "local_player") playerId else (p?.id?.ifBlank { "local_player" } ?: "local_player")
     val finalName = if (playerName.isNotBlank()) playerName else (p?.name ?: "Tüccar")
 
-    // Dinamik Tedarik Kotaları & Adil Dağıtım Kontrolü (%40 Kota Tavanı / Azami 2 Slot)
-    val (canClaim, claimReason) = project.canPlayerClaimSlot(finalId)
-    if (!canClaim) {
-        SmartNotificationManager.show(claimReason, claimReason, NotificationType.ALERT)
-        return
-    }
-
     val updatedSlots = project.slots.map {
-        if (it.slotId == slotId) it.copy(assignedPartnerId = finalId, assignedPartnerName = finalName) else it
+        if (it.slotId == slotId) it.copy(
+            assignedPartnerId = finalId,
+            assignedPartnerName = finalName,
+            isPayoutClaimed = false,
+            contractSignedAtMs = System.currentTimeMillis()
+        ) else it
     }
     val updatedProject = project.copy(slots = updatedSlots)
     _megaProjects.value = _megaProjects.value.map { if (it.id == projectId) updatedProject else it }
@@ -958,8 +959,156 @@ fun GameViewModel.joinConsortiumSlot(projectId: String, slotId: String, playerId
     viewModelScope.launch {
         saveEconomicDataToDataStore(immediate = true)
         SmartNotificationManager.show(
-            "${slot.productName} Tedarikçi Slotuna Katıldın! 🤝",
-            "Joined ${slot.productName} Supplier Slot! 🤝",
+            "✍️ ${project.consortiumName}: ${slot.productName} Sözleşmesi İmzalandı!",
+            "✍️ ${project.consortiumName}: Signed Contract for ${slot.productName}!",
+            NotificationType.SUCCESS
+        )
+    }
+}
+
+fun GameViewModel.signSupplierContract(projectId: String, slotId: String) {
+    joinConsortiumSlot(projectId, slotId)
+}
+
+fun GameViewModel.claimSupplierSlotPayout(projectId: String, slotId: String) {
+    val project = _megaProjects.value.find { it.id == projectId } ?: return
+    val slot = project.slots.find { it.slotId == slotId } ?: return
+    if (!slot.isFullyDelivered) {
+        SmartNotificationManager.show(
+            "Sevkiyat henüz %100 tamamlanmadı! (${slot.quantityDelivered}/${slot.quantityRequired})",
+            "Shipment not 100% completed yet! (${slot.quantityDelivered}/${slot.quantityRequired})",
+            NotificationType.ALERT
+        )
+        return
+    }
+    if (slot.isPayoutClaimed) {
+        SmartNotificationManager.show(
+            "Bu sözleşmenin hakedişi daha önce tahsil edildi!",
+            "Payout for this contract was already claimed!",
+            NotificationType.INFO
+        )
+        return
+    }
+
+    val p = player.value ?: return
+    val baseValue = slot.costContributionValue.coerceAtLeast(slot.quantityRequired.toLong() * 10_000L)
+    val qualityMultiplier = when (slot.deliveredQualityTier) {
+        5 -> 1.50f
+        4 -> 1.35f
+        3 -> 1.25f
+        2 -> 1.15f
+        else -> 1.10f
+    }
+    val totalPayout = (baseValue * qualityMultiplier).toLong() + 25_000_000L
+    val xpReward = 500
+
+    // Bot konsorsiyumlarında hakediş tahsil edildiğinde sözleşme sonlandırılır ve kota yeni ihaleye açılır;
+    // Oyuncu konsorsiyumlarında ise teslim edilen hammadde kurucunun üretimi için korunur ve sözleşme tamamlandı işaretlenir.
+    val isBotConsortium = project.id.startsWith("bot-guild") ||
+            project.leaderPlayerId.endsWith("_leader") ||
+            project.leaderPlayerId.startsWith("BOT")
+
+    val updatedSlot = if (isBotConsortium) {
+        slot.copy(
+            assignedPartnerId = null,
+            assignedPartnerName = null,
+            quantityDelivered = 0,
+            isPayoutClaimed = false,
+            contractSignedAtMs = null,
+            totalDividendsEarned = slot.totalDividendsEarned + totalPayout
+        )
+    } else {
+        slot.copy(
+            isPayoutClaimed = true,
+            totalDividendsEarned = slot.totalDividendsEarned + totalPayout
+        )
+    }
+
+    val updatedSlots = project.slots.map { if (it.slotId == slotId) updatedSlot else it }
+    val updatedProject = project.copy(slots = updatedSlots)
+
+    _megaProjects.value = _megaProjects.value.map { if (it.id == projectId) updatedProject else it }
+    syncMegaProject(updatedProject, force = true)
+
+    viewModelScope.launch {
+        val updatedPlayer = p.copy(
+            money = p.money + totalPayout,
+            xp = p.xp + xpReward
+        )
+        repository.updatePlayer(updatedPlayer)
+        saveEconomicDataToDataStore(immediate = true)
+        val formattedPayout = com.example.ui.components.formatCredit(totalPayout)
+        SmartNotificationManager.show(
+            "💰 Sözleşme Tamamlandı ve Hakediş Alındı! (+₳$formattedPayout | +${xpReward} XP)",
+            "💰 Contract Completed & Payout Claimed! (+₳$formattedPayout | +${xpReward} XP)",
+            NotificationType.SUCCESS
+        )
+    }
+}
+
+fun GameViewModel.broadcastSupplyTenderForSlot(projectId: String, slotId: String) {
+    val project = _megaProjects.value.find { it.id == projectId } ?: return
+    val slot = project.slots.find { it.slotId == slotId } ?: return
+
+    val updatedSlot = slot.copy(isBottleneckWarning = true)
+    val updatedSlots = project.slots.map { if (it.slotId == slotId) updatedSlot else it }
+    val updatedProject = project.copy(slots = updatedSlots)
+
+    _megaProjects.value = _megaProjects.value.map { if (it.id == projectId) updatedProject else it }
+    syncMegaProject(updatedProject, force = true)
+
+    viewModelScope.launch {
+        saveEconomicDataToDataStore(immediate = true)
+        SmartNotificationManager.show(
+            "📢 ${slot.productName} İçin Acil Tedarik İhalesi Başlatıldı!",
+            "📢 Urgent Supply Tender Broadcasted for ${slot.productName}!",
+            NotificationType.INFO
+        )
+    }
+}
+
+fun GameViewModel.sellProducedConsortiumBatchDirectly(projectId: String, quantity: Int = 1) {
+    val project = _megaProjects.value.find { it.id == projectId } ?: return
+    if (project.warehouseStock <= 0) {
+        SmartNotificationManager.show(
+            "Depoda satışa hazır nihai ürün bulunmuyor!",
+            "No finished products in warehouse to sell!",
+            NotificationType.ALERT
+        )
+        return
+    }
+
+    val sellQty = quantity.coerceIn(1, project.warehouseStock)
+    val p = player.value ?: return
+    val channelMultiplier = project.salesChannel.priceMultiplier
+    val unitPrice = (project.unitBatchPrice * channelMultiplier).toLong()
+    val totalRevenue = unitPrice * sellQty
+
+    val founderCommission = (totalRevenue * 0.15).toLong()
+    val supplierPool = totalRevenue - founderCommission
+
+    val updatedSlots = project.slots.map { s ->
+        val slotDividend = (supplierPool * (s.sharePercentage / 100.0)).toLong()
+        s.copy(totalDividendsEarned = s.totalDividendsEarned + slotDividend)
+    }
+
+    val updatedProject = project.copy(
+        warehouseStock = project.warehouseStock - sellQty,
+        slots = updatedSlots
+    )
+
+    _megaProjects.value = _megaProjects.value.map { if (it.id == projectId) updatedProject else it }
+    syncMegaProject(updatedProject, force = true)
+
+    viewModelScope.launch {
+        val updatedPlayer = p.copy(money = p.money + founderCommission)
+        repository.updatePlayer(updatedPlayer)
+        saveEconomicDataToDataStore(immediate = true)
+        val formattedCommission = com.example.ui.components.formatCredit(founderCommission)
+        val formattedTotal = com.example.ui.components.formatCredit(totalRevenue)
+        SmartNotificationManager.show(
+            "🌐 $sellQty Adet ${project.targetProductName} Pazara Sürüldü! Toplam: ₳$formattedTotal (Kurucu Payı: +₳$formattedCommission)",
+            "🌐 Sold $sellQty units to market! Total: ₳$formattedTotal (Founder Share: +₳$formattedCommission)",
             NotificationType.SUCCESS
         )
     }
@@ -1428,30 +1577,29 @@ fun GameViewModel.deliverMaterialsToConsortium(projectId: String, slotId: String
 
     val curPlayer = player.value
     val pId = curPlayer?.id?.ifBlank { "local_player" } ?: "local_player"
+    val pName = curPlayer?.name?.ifBlank { "Tüccar" } ?: "Tüccar"
+    val playerCity = curPlayer?.currentCity?.ifBlank { "istanbul" } ?: "istanbul"
+    val consortiumCity = project.cityId.ifBlank { "istanbul" }
 
-    // Dinamik Tedarik Kotaları & Adil Dağıtım Kontrolü
-    val (canDeliver, deliverReason) = project.canPlayerDeliver(pId, slotId, quantity)
-    if (!canDeliver) {
+    if (slot.remainingQuantity <= 0) {
         if (!isSilent) {
-            SmartNotificationManager.show(deliverReason, deliverReason, NotificationType.ALERT)
+            SmartNotificationManager.show("Bu sözleşmenin sevkiyatı zaten tamamlandı veya nakliyede!", "Shipment for this contract is already complete or in transit!", NotificationType.INFO)
         }
         return
     }
 
-    // Projenin hedef kalite standardına (A, B, C) uygun envanter kalemlerini bul
+    // Depondaki hammadde kalemlerini filtrele: Sadece konsorsiyum kalite standardına uyan ürünler!
     val currentInv = inventory.value
-    val matchingItems = currentInv.filter { item ->
+    val allProductMatching = currentInv.filter { item ->
         val baseId = com.example.data.ItemQuality.extractBaseProductId(item.itemId)
-        val itemQ = item.quality
-        baseId == slot.productId && project.qualityTier.isQualityAllowed(itemQ) && item.quantity > 0
+        baseId == slot.productId && item.quantity > 0
     }
+    val tierMatching = allProductMatching.filter { project.qualityTier.isQualityAllowed(it.quality) }
 
-    val totalAvailable = matchingItems.sumOf { it.quantity }
-    if (totalAvailable <= 0) {
+    if (tierMatching.isEmpty()) {
         if (!isSilent) {
-            val allForProduct = currentInv.filter { com.example.data.ItemQuality.extractBaseProductId(it.itemId) == slot.productId && it.quantity > 0 }
-            val msg = if (allForProduct.isNotEmpty()) {
-                "Bu konsorsiyum ${project.qualityTier.titleTr} standardındadır! Yalnızca ${project.qualityTier.allowedQualityRangeTextTr} kabul edilir. Depondaki ürünlerin kalitesi uygun değil."
+            val msg = if (allProductMatching.isNotEmpty()) {
+                "❌ Kalite Uyumsuzluğu: Bu konsorsiyum ${project.qualityTier.titleTr} (${project.qualityTier.allowedQualityRangeTextTr}) standartındadır! Depondaki ürünlerin kalitesi uymuyor."
             } else {
                 "Yetersiz Envanter! Deponda ${slot.productName} bulunmuyor."
             }
@@ -1460,6 +1608,7 @@ fun GameViewModel.deliverMaterialsToConsortium(projectId: String, slotId: String
         return
     }
 
+    val totalAvailable = tierMatching.sumOf { it.quantity }
     val deliverQty = minOf(quantity, slot.remainingQuantity, totalAvailable)
     if (deliverQty <= 0) return
 
@@ -1468,7 +1617,7 @@ fun GameViewModel.deliverMaterialsToConsortium(projectId: String, slotId: String
     var weightedQualitySum = 0.0
     val inventoryUpdates = mutableListOf<com.example.data.InventoryEntity>()
 
-    val sortedMatching = matchingItems.sortedByDescending { it.quality.stars }
+    val sortedMatching = tierMatching.sortedByDescending { it.quality.stars }
     for (invItem in sortedMatching) {
         if (remainingToDeduct <= 0) break
         val deductFromThis = minOf(invItem.quantity, remainingToDeduct)
@@ -1481,23 +1630,29 @@ fun GameViewModel.deliverMaterialsToConsortium(projectId: String, slotId: String
     val actualAvgDeliveredQuality = if (deliverQty > 0) (weightedQualitySum / deliverQty).coerceIn(1.0, 5.0) else 1.0
     val deliveredQualityTierInt = kotlin.math.round(actualAvgDeliveredQuality).toInt().coerceIn(1, 5)
 
-    val unitCost = com.example.data.Product.values().find { it.id == slot.productId }?.basePrice ?: 1000L
+    // Gerçek Lojistik Mesafesi ve Nakliye Süresi Hesabı
+    val transportDurationMs = calculateLogisticsDuration(playerCity, consortiumCity)
+    val qcDurationMs = (10_000L + (deliverQty * 250L)).coerceIn(10_000L, 35_000L) // Kalite kontrol denetim süresi (10sn - 35sn)
+
+    val now = System.currentTimeMillis()
+    val shipmentStart = now
+    val shipmentEnd = now + transportDurationMs
+    val qcStart = shipmentEnd
+    val qcEnd = qcStart + qcDurationMs
 
     val updatedSlot = slot.copy(
-        quantityDelivered = slot.quantityDelivered + deliverQty,
-        costContributionValue = slot.costContributionValue + (unitCost * deliverQty),
-        lastDeliveryTimeMs = System.currentTimeMillis(),
-        isBottleneckWarning = false,
-        deliveredQualityTier = deliveredQualityTierInt,
-        deliveredQualityScore = actualAvgDeliveredQuality
+        inTransitQuantity = slot.inTransitQuantity + deliverQty,
+        shipmentStartTimeMs = slot.shipmentStartTimeMs ?: shipmentStart,
+        shipmentEndTimeMs = shipmentEnd,
+        qcStartTimeMs = qcStart,
+        qcEndTimeMs = qcEnd,
+        pendingQualityTier = deliveredQualityTierInt,
+        pendingQualityScore = actualAvgDeliveredQuality,
+        lastDeliveryTimeMs = now,
+        isBottleneckWarning = false
     )
     val updatedSlots = project.slots.map { if (it.slotId == slotId) updatedSlot else it }
-    val deliveredSlots = updatedSlots.filter { it.quantityDelivered > 0 }
-    val newAvgScore = if (deliveredSlots.isNotEmpty()) deliveredSlots.map { it.deliveredQualityScore }.average().coerceIn(1.0, 5.0) else 1.0
-    val updatedProject = project.copy(
-        slots = updatedSlots,
-        averageCraftsmanshipScore = newAvgScore
-    )
+    val updatedProject = project.copy(slots = updatedSlots)
 
     _megaProjects.value = _megaProjects.value.map { if (it.id == projectId) updatedProject else it }
 
@@ -1505,15 +1660,32 @@ fun GameViewModel.deliverMaterialsToConsortium(projectId: String, slotId: String
         inventoryUpdates.forEach { ent ->
             repository.insertInventory(ent)
         }
+
+        // Haritada ve Lojistik ekranında görünmesi için aktif DeliveryItem oluştur
+        val delivery = com.example.data.DeliveryItem(
+            itemId = slot.productId,
+            quantity = deliverQty,
+            originCityId = playerCity,
+            destinationCityId = consortiumCity,
+            pricePerUnit = 0L,
+            totalCost = 0L,
+            startTimeMs = shipmentStart,
+            totalDurationMs = transportDurationMs,
+            isOutboundSale = true,
+            isConsortiumDelivery = true
+        )
+        addActiveDelivery(delivery)
+
         syncMegaProject(updatedProject, force = true)
         saveEconomicDataToDataStore(immediate = true)
         com.example.data.SaveSyncCoordinator.markDirty()
 
         if (!isSilent) {
             val qBadge = com.example.data.ItemQuality.fromStars(deliveredQualityTierInt).label
+            val sec = (transportDurationMs / 1000L).toInt()
             SmartNotificationManager.show(
-                "$deliverQty Adet ${slot.productName} ($qBadge) Teslim Edildi! 📦",
-                "Delivered $deliverQty units of ${slot.productName} ($qBadge)! 📦",
+                "🚚 $deliverQty Ton ${slot.productName} ($qBadge) $playerCity -> $consortiumCity Sevkiyatı Başlatıldı! ($sec sn Nakliye)",
+                "🚚 Dispatched $deliverQty tons of ${slot.productName} ($qBadge) from $playerCity to $consortiumCity! ($sec sec Transport)",
                 NotificationType.SUCCESS
             )
         }
@@ -2024,7 +2196,7 @@ fun GameViewModel.fulfillConsortiumExportTender(projectId: String, tenderId: Str
 fun GameViewModel.startConsortiumSupplyLoop() {
     viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
         while (true) {
-            kotlinx.coroutines.delay(10000L)
+            kotlinx.coroutines.delay(3000L)
             try {
                 val currentProjects = _megaProjects.value
                 if (currentProjects.isEmpty()) continue
@@ -2034,6 +2206,7 @@ fun GameViewModel.startConsortiumSupplyLoop() {
                 val pName = curPlayer?.name ?: ""
                 val cleanEmail = _onlineEmail.value.replace(".", "_")
                 val emailPrefix = _onlineEmail.value.substringBefore("@")
+                val now = System.currentTimeMillis()
                 
                 fun isUserSlot(slot: com.example.data.ConsortiumSupplierSlot): Boolean {
                     if (slot.assignedPartnerId == "local_player" || slot.assignedPartnerId == pId) return true
@@ -2058,6 +2231,40 @@ fun GameViewModel.startConsortiumSupplyLoop() {
                     val isUserProj = isUserConsortium(proj)
                     val isBotFounder = !isUserProj && proj.leaderPlayerId != "local_player" && proj.leaderPlayerId != pId
 
+                    // 0. Finalize Quality Control Inspection for Completed Transits
+                    val slotsWithQcCompleted = proj.slots.map { slot ->
+                        if (slot.inTransitQuantity > 0 && slot.qcEndTimeMs != null && now >= slot.qcEndTimeMs!!) {
+                            val qtyToFinalize = slot.inTransitQuantity
+                            val newDelivered = slot.quantityDelivered + qtyToFinalize
+                            val unitCost = com.example.data.Product.values().find { it.id == slot.productId }?.basePrice ?: 1000L
+                            val newCostContrib = slot.costContributionValue + (unitCost * qtyToFinalize)
+                            val qBadge = com.example.data.ItemQuality.fromStars(slot.pendingQualityTier).label
+
+                            if (isUserSlot(slot)) {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    SmartNotificationManager.show(
+                                        "🔬 KALİTE KONTROL ONAYLANDI! $qtyToFinalize Ton ${slot.productName} ($qBadge) konsorsiyum deposuna teslim edildi. ✅",
+                                        "🔬 QC APPROVED! $qtyToFinalize tons of ${slot.productName} ($qBadge) delivered to consortium. ✅",
+                                        NotificationType.SUCCESS
+                                    )
+                                }
+                            }
+
+                            slot.copy(
+                                quantityDelivered = newDelivered,
+                                costContributionValue = newCostContrib,
+                                inTransitQuantity = 0,
+                                shipmentStartTimeMs = null,
+                                shipmentEndTimeMs = null,
+                                qcStartTimeMs = null,
+                                qcEndTimeMs = null,
+                                deliveredQualityTier = slot.pendingQualityTier,
+                                deliveredQualityScore = slot.pendingQualityScore
+                            )
+                        } else slot
+                    }
+                    proj = proj.copy(slots = slotsWithQcCompleted)
+
                     // 1. Stage Advancement (Stages 1 -> 2 -> 3 -> 4)
                     if (proj.isCurrentStageFinished && proj.currentStage != com.example.data.MegaProjectStage.STAGE_4_MASS_PRODUCTION && proj.currentStage != com.example.data.MegaProjectStage.COMPLETED) {
                         val nextStage = when (proj.currentStage) {
@@ -2071,7 +2278,8 @@ fun GameViewModel.startConsortiumSupplyLoop() {
 
                     // 2. Mass Production Transition & Batch Automation
                     val allSlotsDelivered = proj.slots.isNotEmpty() && proj.slots.all { it.isFullyDelivered }
-                    if (allSlotsDelivered) {
+                    val anyUnclaimedUserSlot = proj.slots.any { isUserSlot(it) && it.isFullyDelivered && !it.isPayoutClaimed }
+                    if (allSlotsDelivered && !anyUnclaimedUserSlot) {
                         if (!proj.isMassProductionApproved || proj.currentStage != com.example.data.MegaProjectStage.STAGE_4_MASS_PRODUCTION) {
                             proj = proj.copy(
                                 isMassProductionApproved = true,
@@ -2082,7 +2290,7 @@ fun GameViewModel.startConsortiumSupplyLoop() {
 
                         // Auto-consume delivered materials and start 1-batch production
                         if (!proj.isProductionPaused && !proj.isBatchInProduction && proj.warehouseStock < proj.warehouseCapacity) {
-                            val consumedSlots = proj.slots.map { it.copy(quantityDelivered = 0) }
+                            val consumedSlots = proj.slots.map { it.copy(quantityDelivered = 0, isPayoutClaimed = false) }
                             proj = proj.copy(
                                 isBatchInProduction = true,
                                 batchProductionStartTimeMs = System.currentTimeMillis(),
@@ -2145,8 +2353,9 @@ fun GameViewModel.startConsortiumSupplyLoop() {
                             }
 
                             // If slots are already filled by players while this batch was running, immediately trigger next batch
-                            if (proj.slots.isNotEmpty() && proj.slots.all { it.isFullyDelivered } && proj.warehouseStock < proj.warehouseCapacity) {
-                                val consumedSlots = proj.slots.map { it.copy(quantityDelivered = 0) }
+                            val anyUnclaimedAfterBatch = proj.slots.any { isUserSlot(it) && it.isFullyDelivered && !it.isPayoutClaimed }
+                            if (proj.slots.isNotEmpty() && proj.slots.all { it.isFullyDelivered } && !anyUnclaimedAfterBatch && proj.warehouseStock < proj.warehouseCapacity) {
+                                val consumedSlots = proj.slots.map { it.copy(quantityDelivered = 0, isPayoutClaimed = false) }
                                 proj = proj.copy(
                                     isBatchInProduction = true,
                                     batchProductionStartTimeMs = System.currentTimeMillis(),
@@ -2892,42 +3101,48 @@ fun GameViewModel.applySnapshotToState(snapshot: EconomicSnapshot) {
     _onlineEmail.value = snapshot.onlineEmail
     _hasCompletedFirstTrade.value = snapshot.hasCompletedFirstTrade
     
+    val curP = this@applySnapshotToState.player.value
+    val targetId = if (snapshot.onlineEmail.isNotBlank() && snapshot.onlineEmail != "misafir_tuccar") {
+        snapshot.onlineEmail.replace(".", "_")
+    } else {
+        curP?.id ?: "local_player"
+    }
+    val curCap = curP?.inventoryCapacity ?: 5000
+    val resolvedCapacity = maxOf(curCap, snapshot.inventoryCapacity, 5000).coerceIn(5000, 1_000_000_000)
+    val pName = if (snapshot.name.isNotBlank() && snapshot.name != "Tüccar") snapshot.name else if (curP != null && curP.name.isNotBlank() && curP.name != "Tüccar") curP.name else snapshot.name.ifBlank { "Tüccar" }
+    val updatedPlayer = PlayerEntity(
+        id = targetId,
+        name = pName,
+        money = snapshot.money,
+        loanAmount = snapshot.loanAmount,
+        depositBalance = snapshot.depositBalance,
+        dailyIncome = snapshot.dailyIncome,
+        dailyExpense = snapshot.dailyExpense,
+        totalProfit = snapshot.totalProfit,
+        xp = snapshot.xp,
+        level = snapshot.level,
+        inventoryCapacity = resolvedCapacity,
+        currentCity = snapshot.currentCity,
+        isUsdAccount = false,
+        isVip = snapshot.isVip,
+        gems = snapshot.gems,
+        lastDailyRewardMs = snapshot.lastDailyRewardMs,
+        loginStreak = snapshot.loginStreak,
+        dollarBalance = snapshot.dollarBalance,
+        dollarDepositBalance = snapshot.dollarDepositBalance,
+        dollarLoanAmount = snapshot.dollarLoanAmount
+    )
+    val restoredBusinesses = repository.economicDataStore?.deserializeBusinesses(snapshot.businessesJson) ?: emptyList()
+
     viewModelScope.launch {
         repository.economicDataStore?.let { store ->
             _isEntrepreneurGuideCompleted.value = store.getIsEntrepreneurGuideCompleted()
         }
-        val curP = this@applySnapshotToState.player.value
-        val targetId = if (snapshot.onlineEmail.isNotBlank() && snapshot.onlineEmail != "misafir_tuccar") {
-            snapshot.onlineEmail.replace(".", "_")
-        } else {
-            curP?.id ?: "local_player"
-        }
-        val curCap = curP?.inventoryCapacity ?: 5000
-        val resolvedCapacity = maxOf(curCap, snapshot.inventoryCapacity, 5000).coerceIn(5000, 1_000_000_000)
-        val pName = if (snapshot.name.isNotBlank()) snapshot.name else if (curP != null && curP.name.isNotBlank()) curP.name else "Tüccar"
-        val updatedPlayer = PlayerEntity(
-            id = targetId,
-            name = pName,
-            money = snapshot.money,
-            loanAmount = snapshot.loanAmount,
-            depositBalance = snapshot.depositBalance,
-            dailyIncome = snapshot.dailyIncome,
-            dailyExpense = snapshot.dailyExpense,
-            totalProfit = snapshot.totalProfit,
-            xp = snapshot.xp,
-            level = snapshot.level,
-            inventoryCapacity = resolvedCapacity,
-            currentCity = snapshot.currentCity,
-            isUsdAccount = false,
-            isVip = snapshot.isVip,
-            gems = snapshot.gems,
-            lastDailyRewardMs = snapshot.lastDailyRewardMs,
-            loginStreak = snapshot.loginStreak,
-            dollarBalance = snapshot.dollarBalance,
-            dollarDepositBalance = snapshot.dollarDepositBalance,
-            dollarLoanAmount = snapshot.dollarLoanAmount
-        )
         repository.updatePlayer(updatedPlayer)
+        saveEconomicDataToDataStoreSuspend(
+            customPlayer = updatedPlayer,
+            customBusinesses = restoredBusinesses
+        )
     }
     
     _techGreenEnergy.value = maxOf(_techGreenEnergy.value, snapshot.techGreenEnergy)
@@ -3096,11 +3311,16 @@ fun GameViewModel.applySnapshotToState(snapshot: EconomicSnapshot) {
         val remoteMgr = baseManagers.find { it.id == def.id }
         val localMgr = currentLocal.find { it.id == def.id }
         val level = maxOf(remoteMgr?.level ?: 1, localMgr?.level ?: 1, 1).coerceIn(1, 5)
-        val isHired = when {
-            localMgr != null -> localMgr.isHired
-            remoteMgr != null -> remoteMgr.isHired
-            else -> false
-        }
+        val hasDiamondEvidence = (remoteMgr?.purchasedWithDiamonds == true) || (localMgr?.purchasedWithDiamonds == true)
+        val isHired = (remoteMgr?.isHired == true) ||
+                      (localMgr?.isHired == true) ||
+                      hasDiamondEvidence ||
+                      level > 1 ||
+                      (remoteMgr?.actionLogs?.isNotEmpty() == true) ||
+                      (localMgr?.actionLogs?.isNotEmpty() == true) ||
+                      (remoteMgr != null && remoteMgr.name.isNotBlank() && remoteMgr.name != def.name) ||
+                      (localMgr != null && localMgr.name.isNotBlank() && localMgr.name != def.name)
+        val isDiamondHired = isHired || hasDiamondEvidence
         val eff = maxOf(remoteMgr?.efficiency ?: 1.0f, localMgr?.efficiency ?: 1.0f, if (level >= 5) 1.5f else 1.0f)
         val name = when {
             remoteMgr != null && remoteMgr.name.isNotBlank() && remoteMgr.name != def.name -> remoteMgr.name
@@ -3113,6 +3333,11 @@ fun GameViewModel.applySnapshotToState(snapshot: EconomicSnapshot) {
         val sal = maxOf(remoteMgr?.dailySalary ?: 0L, localMgr?.dailySalary ?: 0L).let {
             if (it > 0L) it else def.dailySalary
         }
+        val assignedContext = when {
+            remoteMgr?.assignedContextKey?.isNotBlank() == true -> remoteMgr.assignedContextKey
+            localMgr?.assignedContextKey?.isNotBlank() == true -> localMgr.assignedContextKey
+            else -> ""
+        }
         def.copy(
             isHired = isHired,
             level = level,
@@ -3120,15 +3345,20 @@ fun GameViewModel.applySnapshotToState(snapshot: EconomicSnapshot) {
             name = if (name.isNotBlank()) name else def.name,
             dailySalary = sal,
             actionLogs = logs,
-            isActive = remoteMgr?.isActive ?: localMgr?.isActive ?: true
+            isActive = if (isHired) (remoteMgr?.isActive ?: localMgr?.isActive ?: true) else true,
+            purchasedWithDiamonds = isDiamondHired,
+            assignedContextKey = assignedContext
         )
     }
     val recalculatedManagers = recalculateManagerSalaries(mergedManagers)
     _managers.value = recalculatedManagers
 
-    // Save synchronously to local DataStore to keep snapshot in sync with loaded cloud state
+    // Save to local DataStore to keep snapshot in sync with loaded cloud state
     viewModelScope.launch {
-        saveEconomicDataToDataStoreSuspend()
+        saveEconomicDataToDataStoreSuspend(
+            customPlayer = updatedPlayer,
+            customBusinesses = restoredBusinesses
+        )
     }
     
     try {
@@ -3187,6 +3417,31 @@ fun GameViewModel.applySnapshotToState(snapshot: EconomicSnapshot) {
             finalResetKey = todayKey
         }
 
+        val mergedMilestonesToday = if (currentDq.lastResetDateKey == todayKey && dq.lastResetDateKey == todayKey) {
+            (currentDq.claimedMilestonesToday + dq.claimedMilestonesToday).toSet()
+        } else if (currentDq.lastResetDateKey == todayKey) {
+            currentDq.claimedMilestonesToday
+        } else if (dq.lastResetDateKey == todayKey) {
+            dq.claimedMilestonesToday
+        } else {
+            emptySet()
+        }
+
+        val mergedGrandChestClaimed = mergedMilestonesToday.contains(5) ||
+            (currentDq.lastResetDateKey == todayKey && currentDq.isGrandChestClaimedToday) ||
+            (dq.lastResetDateKey == todayKey && dq.isGrandChestClaimedToday)
+
+        val mergedRerollsToday = if (currentDq.lastResetDateKey == todayKey && dq.lastResetDateKey == todayKey) {
+            maxOf(currentDq.questRerollsUsedToday, dq.questRerollsUsedToday)
+        } else if (currentDq.lastResetDateKey == todayKey) {
+            currentDq.questRerollsUsedToday
+        } else if (dq.lastResetDateKey == todayKey) {
+            dq.questRerollsUsedToday
+        } else {
+            0
+        }
+
+        val mergedStreak = maxOf(dq.currentStreak, currentDq.currentStreak).coerceAtLeast(1)
         val maxSeasonXp = maxOf(dq.seasonXp, currentDq.seasonXp)
         val maxSeasonLevel = com.example.data.quest.DailyQuestManager.computeSeasonLevel(maxSeasonXp)
 
@@ -3198,7 +3453,12 @@ fun GameViewModel.applySnapshotToState(snapshot: EconomicSnapshot) {
             claimedFreeTiers = mergedFreeTiers,
             claimedVipTiers = mergedVipTiers,
             claimedQuestIdsToday = mergedClaimedQuestIds,
-            isVipPassUnlocked = currentDq.isVipPassUnlocked || dq.isVipPassUnlocked
+            isVipPassUnlocked = currentDq.isVipPassUnlocked || dq.isVipPassUnlocked,
+            currentStreak = mergedStreak,
+            lastStreakDateKey = finalResetKey,
+            claimedMilestonesToday = mergedMilestonesToday,
+            isGrandChestClaimedToday = mergedGrandChestClaimed,
+            questRerollsUsedToday = mergedRerollsToday
         )
     } catch (e: Exception) {
         checkDailyQuestsReset()

@@ -318,10 +318,26 @@ fun InventoryScreen(
                 }
             }
 
+            // 0.5 EMBEDDED LOGISTICS & FLEET AUTOMATION MANAGER DRAWER
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                com.example.ui.components.ContextualManagerDrawer(
+                    domainType = com.example.ui.components.ManagerDomainType.LOGISTICS,
+                    managers = uiState.managers,
+                    playerMoney = player?.money ?: 0L,
+                    playerGems = player?.gems ?: 0,
+                    onIntent = onIntent,
+                    customTitleTr = "LOJİSTİK, FİLO & SATIŞ OTOMASYON YÖNETİCİLERİ",
+                    customTitleEn = "LOGISTICS, FLEET & SALES AUTOMATION MANAGERS"
+                )
+            }
+
             if (activeStorageTab == 2) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     InventoryDeliveriesView(
                         activeDeliveries = activeDeliveries,
+                        playerGems = player?.gems ?: 0,
+                        onSkipDeliveryWithGems = { viewModel.skipDeliveryWithGems(it) },
+                        onReduceDeliveryOneHourAd = { viewModel.reduceDeliveryTimeOneHour(it) },
                         isEnglish = isEnglish
                     )
                 }
@@ -2037,6 +2053,9 @@ fun FacilityWarehousesView(
 @Composable
 fun InventoryDeliveriesView(
     activeDeliveries: List<com.example.data.DeliveryItem>,
+    playerGems: Int = 0,
+    onSkipDeliveryWithGems: (String) -> Unit = {},
+    onReduceDeliveryOneHourAd: (String) -> Unit = {},
     isEnglish: Boolean = false
 ) {
     Column(
@@ -2358,6 +2377,15 @@ fun InventoryDeliveriesView(
                                     .clip(RoundedCornerShape(3.dp)),
                                 color = if (delivery.isOutboundSale) ThemeGold else ThemePositive,
                                 trackColor = Color(0xFF1E283A)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            com.example.ui.components.UniversalTimerSkipController(
+                                remainingTimeMs = remainingMs,
+                                totalDurationMs = delivery.totalDurationMs,
+                                playerGems = playerGems,
+                                timerLabel = tr("🚚 Lojistik Sevkiyat Süresi", "🚚 Transit Timer", isEnglish),
+                                onSkipWithGems = { onSkipDeliveryWithGems(delivery.id) },
+                                onReduceOneHourWithAd = { onReduceDeliveryOneHourAd(delivery.id) }
                             )
                         }
                     }

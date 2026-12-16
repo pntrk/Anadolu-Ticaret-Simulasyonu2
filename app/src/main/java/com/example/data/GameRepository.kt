@@ -38,6 +38,11 @@ class GameRepository(
     val economicSnapshotFlow: Flow<EconomicSnapshot?> = economicDataStore?.economicSnapshotFlow ?: flowOf(null)
     val museumArtifacts: Flow<List<MuseumArtifactOwnershipEntity>> = gameDao.getAllMuseumArtifactsFlow()
 
+    // 🏙️ Şehir Bazlı Arz/Talep ve OSB Denge Repository'si
+    val cityBalanceRepository: com.example.data.city.CityBalanceRepository by lazy {
+        com.example.data.city.DefaultCityBalanceRepository(gameDao, MultiplayerManager, economicDataStore)
+    }
+
     // StateFlow for network/repository error observability
     private val _networkErrorState = MutableStateFlow<String?>(null)
     val networkErrorState: StateFlow<String?> = _networkErrorState.asStateFlow()
@@ -707,8 +712,19 @@ class GameRepository(
             }
 
             val snapshot = economicDataStore?.getEconomicSnapshot()
+            val hasValidSave = snapshot != null && (
+                snapshot.isDataSaved ||
+                snapshot.hasSetWarehouse ||
+                snapshot.level > 1 ||
+                snapshot.totalProfit > 0L ||
+                snapshot.gems > 0 ||
+                snapshot.money > 100_000L ||
+                snapshot.businessesJson.length > 5 ||
+                snapshot.managersJson.length > 5 ||
+                (snapshot.onlineEmail.isNotBlank() && snapshot.onlineEmail != "misafir_tuccar")
+            )
             
-            if (snapshot != null && snapshot.isDataSaved) {
+            if (hasValidSave && snapshot != null) {
                 // 3. Buluttan veri başarıyla aktarıldıktan sonra veya yerelde zaten güncel bir veri varsa Room veritabanına aktar.
                 val playerEntity = PlayerEntity(
                     id = resolvedPlayerId,
@@ -771,6 +787,10 @@ class GameRepository(
                     inventory = finalInventory,
                     prices = finalPrices
                 )
+
+                if (!snapshot.isDataSaved) {
+                    economicDataStore?.markWarehouseSet()
+                }
 
                 return@withContext snapshot
             } else {

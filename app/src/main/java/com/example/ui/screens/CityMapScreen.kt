@@ -58,6 +58,7 @@ import com.example.ui.theme.LocalAppThemeOption
 import com.example.ui.theme.RobotoMonoFontFamily
 import com.example.ui.theme.ThemePositive
 import com.example.ui.theme.ThemeGold
+import com.example.ui.theme.ThemeNeonCyan
 import com.example.ui.components.CaravanTravelAnimationDialog
 import com.example.viewmodel.GameViewModel
 import org.osmdroid.config.Configuration
@@ -1912,6 +1913,16 @@ class TycoonMapOverlay(
             val isCenter = city.id == playerCurrentCity
             val activeConsortiumInCity = if (layersState.showMegaProjects) megaProjects.firstOrNull { it.cityId == city.id } else null
 
+            if (isSelected) {
+                // 🗺️ Province Boundary Territory Halo
+                val territoryRadius = if (city.id == "istanbul" || city.id == "ankara" || city.id == "konya") 85f else 65f
+                facilityBgPaint.color = AndroidColor.argb(40, AndroidColor.red(themeSecondaryColor), AndroidColor.green(themeSecondaryColor), AndroidColor.blue(themeSecondaryColor))
+                canvas.drawCircle(pt.x.toFloat(), pt.y.toFloat(), territoryRadius, facilityBgPaint)
+                strokePaint.color = AndroidColor.argb(130, AndroidColor.red(themeSecondaryColor), AndroidColor.green(themeSecondaryColor), AndroidColor.blue(themeSecondaryColor))
+                strokePaint.strokeWidth = 2f
+                canvas.drawCircle(pt.x.toFloat(), pt.y.toFloat(), territoryRadius, strokePaint)
+            }
+
             val matchesFilter = when (selectedCategoryFilter) {
                 "my_facilities" -> businesses.any { it.cityId == city.id }
                 "turkey" -> !city.isGlobal
@@ -1964,18 +1975,58 @@ class TycoonMapOverlay(
                 }
             }
 
-            // City Label
+            // City Label with high-contrast tactical pill
             textPaint.alpha = baseAlpha
-            textPaint.textSize = if (isSelected || isCenter || activeConsortiumInCity != null) 34f else 26f
+            textPaint.textSize = if (isSelected || isCenter || activeConsortiumInCity != null) 28f else 23f
             val cityBusinesses = businesses.filter { it.cityId == city.id }
             val name = when {
-                isCenter && cityBusinesses.isNotEmpty() -> "🏠 ${city.getDisplayName(context)} (" + trLocal("MERKEZ DEPO", "CENTRAL WAREHOUSE") + ") [🏭 ${cityBusinesses.size}]"
-                isCenter -> "🏠 ${city.getDisplayName(context)} (" + trLocal("MERKEZ DEPO", "CENTRAL WAREHOUSE") + ")"
-                activeConsortiumInCity != null -> "🚀 ${city.getDisplayName(context)} [👑 " + trLocal("KONSORSİYUM", "CONSORTIUM") + "]"
-                cityBusinesses.isNotEmpty() -> "🏭 ${city.getDisplayName(context)} [${cityBusinesses.size} " + trLocal("Tesis", "Fac.") + "]"
+                isCenter && cityBusinesses.isNotEmpty() -> "🏠 ${city.getDisplayName(context)} [🏭 ${cityBusinesses.size}]"
+                isCenter -> "🏠 ${city.getDisplayName(context)}"
+                activeConsortiumInCity != null -> "🚀 ${city.getDisplayName(context)} [👑]"
+                cityBusinesses.isNotEmpty() -> "🏭 ${city.getDisplayName(context)} [${cityBusinesses.size}]"
                 else -> city.getDisplayName(context)
             }
-            canvas.drawText(name, pt.x.toFloat() + 16f, pt.y.toFloat() + 8f, textPaint)
+            val textWidth = textPaint.measureText(name)
+            val fontMetrics = textPaint.fontMetrics
+            val textH = fontMetrics.descent - fontMetrics.ascent
+            val padX = 14f
+            val padY = 6f
+            val labelLeft = pt.x.toFloat() + 16f
+            val labelTop = pt.y.toFloat() - textH / 2f - padY
+            val labelRight = labelLeft + textWidth + (padX * 2f)
+            val labelBottom = labelTop + textH + (padY * 2f)
+            val labelRect = RectF(labelLeft, labelTop, labelRight, labelBottom)
+
+            // High contrast tactical background pill
+            facilityBgPaint.color = when {
+                isSelected -> AndroidColor.argb(240, 15, 23, 42) // Dark Navy
+                isCenter -> AndroidColor.argb(235, 6, 78, 59) // Deep Emerald
+                activeConsortiumInCity != null -> AndroidColor.argb(235, 69, 26, 3) // Deep Amber
+                cityBusinesses.isNotEmpty() -> AndroidColor.argb(230, 30, 41, 59) // Slate Blue
+                else -> AndroidColor.argb(215, 15, 23, 42) // Solid Slate
+            }
+            canvas.drawRoundRect(labelRect, 8f, 8f, facilityBgPaint)
+
+            // Glowing border
+            strokePaint.color = when {
+                isSelected -> themeSecondaryColor
+                isCenter -> AndroidColor.rgb(0, 230, 118)
+                activeConsortiumInCity != null -> AndroidColor.rgb(255, 215, 0)
+                cityBusinesses.isNotEmpty() -> themePrimaryColor
+                else -> AndroidColor.argb(130, 100, 116, 139)
+            }
+            strokePaint.strokeWidth = if (isSelected || isCenter) 2.5f else 1.2f
+            canvas.drawRoundRect(labelRect, 8f, 8f, strokePaint)
+
+            // Crisp text
+            textPaint.color = when {
+                isSelected -> themeSecondaryColor
+                isCenter -> AndroidColor.rgb(240, 253, 244)
+                activeConsortiumInCity != null -> AndroidColor.rgb(254, 240, 138)
+                cityBusinesses.isNotEmpty() -> AndroidColor.rgb(255, 255, 255)
+                else -> AndroidColor.rgb(241, 245, 249)
+            }
+            canvas.drawText(name, labelLeft + padX, labelTop + padY - fontMetrics.ascent, textPaint)
         }
 
         // Draw Facility Icons & Add Facility Buttons when zoomed in
@@ -2090,15 +2141,92 @@ class TycoonMapOverlay(
             }
         }
         
+        // 1. Direct Pin or Name Label Click check
         for (city in cities) {
             val geo = cityCoordinates[city.id] ?: continue
             val pt = Point()
             proj.toPixels(geo, pt)
             val dx = e.x - pt.x
             val dy = e.y - pt.y
-            if (dx * dx + dy * dy < 2500) { // 50px radius
+            val inPin = (dx * dx + dy * dy < 3600) // 60px radius
+            val inLabel = (dx >= 0 && dx <= 260 && kotlin.math.abs(dy) <= 38) // Clickable name pill!
+            if (inPin || inLabel) {
                 onCityTap(city)
                 return true
+            }
+        }
+
+        // 2. 🗺️ PROVINCIAL BOUNDARY GEO-HIT TEST: Check if tap falls anywhere within the province boundary
+        val tapGeo = try { proj.fromPixels(e.x.toInt(), e.y.toInt()) as? GeoPoint } catch (_: Throwable) { null }
+        if (tapGeo != null) {
+            val tapLat = tapGeo.latitude
+            val tapLon = tapGeo.longitude
+
+            val matchedProvinceId = when {
+                // Istanbul: covers entire Marmara north & south coast of Bosphorus, Silivri to Sile
+                tapLat in 40.75..41.65 && tapLon in 27.90..29.95 -> "istanbul"
+                // Kocaeli: Izmit bay & industrial corridor
+                tapLat in 40.55..41.25 && tapLon in 29.35..30.45 -> "kocaeli"
+                // Bursa: south of Marmara sea to Uludag
+                tapLat in 39.70..40.60 && tapLon in 28.15..29.95 -> "bursa"
+                // Izmir: Aegean coast, Cesme, Aliaga to Selcuk
+                tapLat in 37.80..39.35 && tapLon in 26.25..27.80 -> "izmir"
+                // Mugla: Bodrum, Marmaris, Fethiye
+                tapLat in 36.45..37.65 && tapLon in 27.15..29.75 -> "mugla"
+                // Eskisehir: Central Anatolia west
+                tapLat in 39.05..40.25 && tapLon in 29.90..31.95 -> "eskisehir"
+                // Zonguldak: Black sea coal basin
+                tapLat in 41.05..41.85 && tapLon in 31.25..32.45 -> "zonguldak"
+                // Ankara: Capital territory
+                tapLat in 39.05..40.65 && tapLon in 31.40..33.65 -> "ankara"
+                // Konya: Wide central basin
+                tapLat in 36.85..39.25 && tapLon in 31.30..34.45 -> "konya"
+                // Kirikkale: East of Ankara industrial zone
+                tapLat in 39.45..40.25 && tapLon in 33.20..34.15 -> "kirikkale"
+                // Mersin: Mediterranean port & Cilicia
+                tapLat in 35.95..37.45 && tapLon in 32.50..35.35 -> "mersin"
+                // Sivas: Central-Eastern iron basin
+                tapLat in 39.05..40.55 && tapLon in 35.75..38.35 -> "sivas"
+                // Kahramanmaras
+                tapLat in 37.05..38.45 && tapLon in 36.15..37.75 -> "kahramanmaras"
+                // Gaziantep
+                tapLat in 36.55..37.45 && tapLon in 36.40..37.95 -> "gaziantep"
+                // Elazig: Keban dam & mineral zone
+                tapLat in 38.05..39.20 && tapLon in 38.45..40.35 -> "elazig"
+                // Batman: Raman oil fields
+                tapLat in 37.35..38.50 && tapLon in 40.75..41.85 -> "batman"
+                // Artvin: Northeast mountain & copper
+                tapLat in 40.75..41.70 && tapLon in 41.05..42.45 -> "artvin"
+                else -> null
+            }
+
+            if (matchedProvinceId != null) {
+                val provinceCity = cities.find { it.id == matchedProvinceId }
+                if (provinceCity != null) {
+                    onCityTap(provinceCity)
+                    return true
+                }
+            }
+
+            // Fallback for Anatolia territory: closest Turkish city within ~130 km
+            if (tapLat in 35.8..42.2 && tapLon in 25.8..44.8) {
+                var closestCity: CityProfile? = null
+                var closestDistSq = Double.MAX_VALUE
+                for (c in cities) {
+                    if (c.isGlobal) continue
+                    val cGeo = cityCoordinates[c.id] ?: continue
+                    val dLat = tapLat - cGeo.latitude
+                    val dLon = (tapLon - cGeo.longitude) * kotlin.math.cos(Math.toRadians(tapLat))
+                    val distSq = dLat * dLat + dLon * dLon
+                    if (distSq < closestDistSq) {
+                        closestDistSq = distSq
+                        closestCity = c
+                    }
+                }
+                if (closestCity != null && closestDistSq < 1.44) {
+                    onCityTap(closestCity)
+                    return true
+                }
             }
         }
         return super.onSingleTapConfirmed(e, mapView)
@@ -2113,9 +2241,11 @@ fun CityMapScreen(
     viewModel: GameViewModel,
     onNavigateToMarket: () -> Unit = {},
     onNavigateToBorsa: () -> Unit = {},
-    onNavigateToProduction: () -> Unit = {},
+    onNavigateToProduction: (productId: String?, cityId: String?) -> Unit = { _, _ -> },
     onNavigateToHr: () -> Unit = {},
-    onNavigateToBank: () -> Unit = {}
+    onNavigateToBank: () -> Unit = {},
+    onSwitchToTurkeyMap: (() -> Unit)? = null,
+    initialFocusGlobal: Boolean = false
 ) {
     val context = LocalContext.current
     Configuration.getInstance().load(context, PreferenceManager.getDefaultSharedPreferences(context))
@@ -2130,6 +2260,7 @@ fun CityMapScreen(
     var selectedCity by remember { mutableStateOf<CityProfile?>(null) }
     var selectedFacility by remember { mutableStateOf<com.example.data.BusinessEntity?>(null) }
     var showBuildDialog by remember { mutableStateOf(false) }
+    var showTurkeyMapModal by remember { mutableStateOf(false) }
     var selectedCategoryFilter by remember { mutableStateOf("all") }
     var travelOriginAndDest by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingTravelCityId by remember { mutableStateOf<String?>(null) }
@@ -2220,12 +2351,14 @@ fun CityMapScreen(
                     setTileSource(TileSourceFactory.MAPNIK)
                     setMultiTouchControls(true)
                     val startCityId = player?.currentCity
-                    val startGeo = if (!startCityId.isNullOrBlank()) {
+                    val startGeo = if (initialFocusGlobal) {
+                        GeoPoint(34.0, 32.0)
+                    } else if (!startCityId.isNullOrBlank()) {
                         cityCoordinates[startCityId] ?: GeoPoint(39.0, 35.0)
                     } else {
                         GeoPoint(39.0, 35.0)
                     }
-                    val initialZoom = if (!startCityId.isNullOrBlank()) 9.0 else 6.0
+                    val initialZoom = if (initialFocusGlobal) 3.5 else if (!startCityId.isNullOrBlank()) 9.0 else 6.0
                     controller.setZoom(initialZoom)
                     controller.setCenter(startGeo)
                     mapViewRef.value = this
@@ -2313,22 +2446,55 @@ fun CityMapScreen(
             }
         )
 
-        // Top Search Bar & Category Filter Chips Row + Smart Action Card
+        // Top Search Bar & Category Filter Chips Row + Smart Action Card / Master Switcher
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp, start = 14.dp, end = 14.dp)
+                .padding(top = 10.dp, start = 12.dp, end = 12.dp)
                 .blur(blurAmount),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            com.example.ui.components.SmartActionCard(
-                viewModel = viewModel,
-                onNavigateToMarket = onNavigateToMarket,
-                onNavigateToBorsa = onNavigateToBorsa,
-                onNavigateToProduction = onNavigateToProduction,
-                onNavigateToHr = onNavigateToHr,
-                onNavigateToBank = onNavigateToBank
-            )
+            if (onSwitchToTurkeyMap != null) {
+                MapMasterModeSwitcherBar(
+                    currentMode = MasterMapMode.WORLD_LOGISTICS,
+                    onModeChanged = { mode ->
+                        if (mode == MasterMapMode.TURKEY_INTERACTIVE) {
+                            onSwitchToTurkeyMap()
+                        }
+                    },
+                    isEnglish = isEnglish
+                )
+
+                WorldHubsQuickBar(
+                    selectedCityId = selectedCity?.id,
+                    onSelectCity = { hubId ->
+                        val hubObj = cities.find { it.id == hubId }
+                        if (hubObj != null) {
+                            selectedCity = hubObj
+                            selectedFacility = null
+                            dropdownQuery = hubObj.getDisplayName(context)
+                            val pt = cityCoordinates[hubObj.id]
+                            if (pt != null) {
+                                mapViewRef.value?.controller?.apply {
+                                    setZoom(6.2)
+                                    animateTo(pt)
+                                }
+                            }
+                        }
+                    },
+                    isEnglish = isEnglish
+                )
+            } else {
+                com.example.ui.components.SmartActionCard(
+                    viewModel = viewModel,
+                    onNavigateToMarket = onNavigateToMarket,
+                    onNavigateToBorsa = onNavigateToBorsa,
+                    onNavigateToProduction = { onNavigateToProduction(null, null) },
+                    onNavigateToHr = onNavigateToHr,
+                    onNavigateToBank = onNavigateToBank
+                )
+            }
 
             ExposedDropdownMenuBox(
                 expanded = dropdownExpanded,
@@ -2444,6 +2610,45 @@ fun CityMapScreen(
             }
         }
 
+        // 🇹🇷 Türkiye Vektör Sanayi Haritası (81 İl) Floating Launcher Button (only if not embedded with Master Switcher)
+        if (onSwitchToTurkeyMap == null) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xEE0F172A),
+                border = BorderStroke(1.5.dp, ThemeGold),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 135.dp, end = 14.dp)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showTurkeyMapModal = true
+                    }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Text("🇹🇷", fontSize = 14.sp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Column {
+                        Text(
+                            text = "Türkiye Vektör Haritası",
+                            color = ThemeGold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "81 İl Master Vektör • 17 OSB",
+                            color = ThemeNeonCyan,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
         // Right Floating Map Control Dock
         MapFloatingControlDock(
             modifier = Modifier
@@ -2456,6 +2661,24 @@ fun CityMapScreen(
             layersState = mapLayersState,
             onLayersChanged = { mapLayersState = it }
         )
+
+        // 81-Province Türkiye Vector Map Modal
+        if (showTurkeyMapModal) {
+            com.example.map.TurkeyMapModal(
+                uiState = uiState,
+                onIntent = onIntent,
+                viewModel = viewModel,
+                onDismiss = { showTurkeyMapModal = false },
+                onNavigateToMarket = onNavigateToMarket,
+                onNavigateToBorsa = onNavigateToBorsa,
+                onNavigateToProduction = { productId, cityId ->
+                    showTurkeyMapModal = false
+                    onNavigateToProduction(productId, cityId)
+                },
+                onNavigateToHr = onNavigateToHr,
+                onNavigateToBank = onNavigateToBank
+            )
+        }
 
         // Live Logistics & Fleet Radar Bar (Clean Floating Pill - only shown when city sheet is not blocking)
         if (selectedCity == null && selectedFacility == null) {
@@ -2492,10 +2715,14 @@ fun CityMapScreen(
                 isCurrentHq = isCurrentCity,
                 playerHqCityId = currentCityId,
                 cityBusinesses = cityBusinesses,
+                allPlayerBusinesses = businesses,
                 themeOption = themeOption,
                 context = context,
                 isEnglish = isEnglish,
                 arbitrageInfo = calculateTradeArbitrage(currentCityId, city, uiState.marketState.prices, isEnglish),
+                inventory = inventory,
+                marketPrices = marketPrices,
+                megaProjects = megaProjects,
                 onClose = { selectedCity = null },
                 onTravel = {
                     if (!isCurrentCity) {
@@ -2513,12 +2740,22 @@ fun CityMapScreen(
                 onBuildFacility = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     showBuildDialog = true
+                },
+                onNavigateToProduction = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onNavigateToProduction(null, city.id)
+                },
+                onNavigateToProductProduction = { productId, targetCityId ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    selectedCity = null
+                    onNavigateToProduction(productId, targetCityId)
                 }
             )
         }
         
 
         if (selectedFacility != null) {
+            val facProd = Product.values().find { it.facilityId == selectedFacility!!.type }
             FacilityBottomSheet(
                 uiState = uiState,
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -2529,7 +2766,11 @@ fun CityMapScreen(
                 context = context,
                 haptic = haptic,
                 onClose = { selectedFacility = null },
-                onNavigateToProduction = onNavigateToProduction
+                onNavigateToProduction = {
+                    val fac = selectedFacility!!
+                    selectedFacility = null
+                    onNavigateToProduction(facProd?.id ?: fac.type, fac.cityId)
+                }
             )
         }
 

@@ -151,7 +151,16 @@ data class ConsortiumSupplierSlot(
     val lastDeliveryTimeMs: Long = System.currentTimeMillis(),
     val isBottleneckWarning: Boolean = false,
     val deliveredQualityTier: Int = 1, // 1 to 5 stars
-    val deliveredQualityScore: Double = 1.0
+    val deliveredQualityScore: Double = 1.0,
+    val isPayoutClaimed: Boolean = false,
+    val contractSignedAtMs: Long? = null,
+    val inTransitQuantity: Int = 0,
+    val shipmentStartTimeMs: Long? = null,
+    val shipmentEndTimeMs: Long? = null,
+    val qcStartTimeMs: Long? = null,
+    val qcEndTimeMs: Long? = null,
+    val pendingQualityTier: Int = 1,
+    val pendingQualityScore: Double = 1.0
 ) {
     companion object {
         fun fromMap(map: Map<String, Any?>): ConsortiumSupplierSlot {
@@ -173,7 +182,16 @@ data class ConsortiumSupplierSlot(
                 lastDeliveryTimeMs = (map["lastDeliveryTimeMs"] as? Number)?.toLong() ?: System.currentTimeMillis(),
                 isBottleneckWarning = map["isBottleneckWarning"] as? Boolean ?: false,
                 deliveredQualityTier = (map["deliveredQualityTier"] as? Number)?.toInt() ?: 1,
-                deliveredQualityScore = (map["deliveredQualityScore"] as? Number)?.toDouble() ?: 1.0
+                deliveredQualityScore = (map["deliveredQualityScore"] as? Number)?.toDouble() ?: 1.0,
+                isPayoutClaimed = map["isPayoutClaimed"] as? Boolean ?: false,
+                contractSignedAtMs = (map["contractSignedAtMs"] as? Number)?.toLong(),
+                inTransitQuantity = (map["inTransitQuantity"] as? Number)?.toInt() ?: 0,
+                shipmentStartTimeMs = (map["shipmentStartTimeMs"] as? Number)?.toLong(),
+                shipmentEndTimeMs = (map["shipmentEndTimeMs"] as? Number)?.toLong(),
+                qcStartTimeMs = (map["qcStartTimeMs"] as? Number)?.toLong(),
+                qcEndTimeMs = (map["qcEndTimeMs"] as? Number)?.toLong(),
+                pendingQualityTier = (map["pendingQualityTier"] as? Number)?.toInt() ?: 1,
+                pendingQualityScore = (map["pendingQualityScore"] as? Number)?.toDouble() ?: 1.0
             )
         }
     }
@@ -195,7 +213,16 @@ data class ConsortiumSupplierSlot(
             "lastDeliveryTimeMs" to lastDeliveryTimeMs,
             "isBottleneckWarning" to isBottleneckWarning,
             "deliveredQualityTier" to deliveredQualityTier,
-            "deliveredQualityScore" to deliveredQualityScore
+            "deliveredQualityScore" to deliveredQualityScore,
+            "isPayoutClaimed" to isPayoutClaimed,
+            "contractSignedAtMs" to contractSignedAtMs,
+            "inTransitQuantity" to inTransitQuantity,
+            "shipmentStartTimeMs" to shipmentStartTimeMs,
+            "shipmentEndTimeMs" to shipmentEndTimeMs,
+            "qcStartTimeMs" to qcStartTimeMs,
+            "qcEndTimeMs" to qcEndTimeMs,
+            "pendingQualityTier" to pendingQualityTier,
+            "pendingQualityScore" to pendingQualityScore
         )
     }
 
@@ -203,10 +230,19 @@ data class ConsortiumSupplierSlot(
         get() = quantityDelivered >= quantityRequired
 
     val remainingQuantity: Int
-        get() = (quantityRequired - quantityDelivered).coerceAtLeast(0)
+        get() = (quantityRequired - quantityDelivered - inTransitQuantity).coerceAtLeast(0)
 
     val progressFraction: Float
         get() = if (quantityRequired > 0) (quantityDelivered.toFloat() / quantityRequired).coerceIn(0f, 1f) else 1f
+
+    val isInTransit: Boolean
+        get() = inTransitQuantity > 0 && shipmentEndTimeMs != null && System.currentTimeMillis() < shipmentEndTimeMs!!
+
+    val isInQualityControl: Boolean
+        get() = inTransitQuantity > 0 && shipmentEndTimeMs != null && System.currentTimeMillis() >= shipmentEndTimeMs!! && qcEndTimeMs != null && System.currentTimeMillis() < qcEndTimeMs!!
+
+    val isQcCompleted: Boolean
+        get() = inTransitQuantity > 0 && qcEndTimeMs != null && System.currentTimeMillis() >= qcEndTimeMs!!
 }
 
 enum class ConsortiumRole(

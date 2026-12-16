@@ -10,6 +10,9 @@ import com.example.ui.components.CurrencyText
 import com.example.ui.components.Tier4PremiumIcon
 import com.example.ui.components.formatCredit
 import com.example.ui.components.formatCurrency
+import com.example.ui.components.ConsortiumSupplierContractCard
+import com.example.ui.components.ConsortiumSimpleSupplierConsole
+import com.example.ui.components.ConsortiumFounderExecutivePanel
 import com.example.ui.theme.ThemePositive
 import com.example.ui.theme.ThemeNegative
 import com.example.ui.theme.ThemeNeonCyan
@@ -131,16 +134,19 @@ fun MegaProjectHubScreen(
         return
     }
 
-    var viewMode by remember { mutableStateOf(ConsortiumViewMode.HUB) }
+    var viewMode by remember { mutableStateOf(ConsortiumViewMode.SUPPLIER_PANEL) }
     var selectedTabFilter by remember { mutableStateOf(0) } // 0: Tümü, 1: Ortak Arayanlar/Kurulum, 2: Ortaklıklarım, 3: Tamamlanan
     var showCreateDialog by remember { mutableStateOf(false) }
     var selectedDeliverySlotProject by remember { mutableStateOf<Pair<MegaProject, ConsortiumSupplierSlot>?>(null) }
     var activeChatProject by remember { mutableStateOf<MegaProject?>(null) }
     var selectedGridProject by remember { mutableStateOf<MegaProject?>(null) } // Used for detailed modal view
+    var focusedSupplierProject by remember { mutableStateOf<MegaProject?>(null) } // Used for 1-click focused supplier view
 
     var isLoadingProjects by remember { mutableStateOf(true) }
     var hubProjects by remember { mutableStateOf<List<MegaProject>>(emptyList()) }
     var managedProjects by remember { mutableStateOf<List<MegaProject>>(emptyList()) }
+    var founderProjects by remember { mutableStateOf<List<MegaProject>>(emptyList()) }
+    var supplierProjects by remember { mutableStateOf<List<MegaProject>>(emptyList()) }
     var openSlotsProjectsCount by remember { mutableIntStateOf(0) }
     var myProjectsCount by remember { mutableIntStateOf(0) }
     var completedProjectsCount by remember { mutableIntStateOf(0) }
@@ -189,6 +195,23 @@ fun MegaProjectHubScreen(
 
             val hub = if (selectedTabFilter == 0) megaProjects else megaProjects.filter { proj -> proj.slots.any { it.assignedPartnerId == null } && !proj.isAllStagesFinished }
             val managed = megaProjects.filter { proj -> isUserManaged(proj) }
+            val founder = megaProjects.filter { proj ->
+                proj.leaderPlayerId == "local_player" ||
+                proj.leaderPlayerId == pId ||
+                (pName.isNotBlank() && proj.leaderPlayerName == pName) ||
+                (cleanEmail.isNotBlank() && proj.leaderPlayerId.contains(cleanEmail)) ||
+                (emailPrefix.isNotBlank() && proj.leaderPlayerId.contains(emailPrefix))
+            }
+            val supplier = megaProjects.filter { proj ->
+                proj.slots.any { slot ->
+                    !slot.isPayoutClaimed && (
+                        slot.assignedPartnerId == "local_player" ||
+                        slot.assignedPartnerId == pId ||
+                        (pName.isNotBlank() && slot.assignedPartnerName == pName) ||
+                        (cleanEmail.isNotBlank() && slot.assignedPartnerId?.contains(cleanEmail) == true)
+                    )
+                }
+            }
             val open = megaProjects.count { proj -> proj.slots.any { it.assignedPartnerId == null } }
             val my = managed.size
             val comp = megaProjects.count { it.isAllStagesFinished }
@@ -197,6 +220,8 @@ fun MegaProjectHubScreen(
             withContext(Dispatchers.Main) {
                 hubProjects = hub
                 managedProjects = managed
+                founderProjects = founder
+                supplierProjects = supplier
                 openSlotsProjectsCount = open
                 myProjectsCount = my
                 completedProjectsCount = comp
@@ -244,11 +269,21 @@ fun MegaProjectHubScreen(
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
+                                    val iconVector = when (viewMode) {
+                                        ConsortiumViewMode.FOUNDER_PANEL -> Icons.Rounded.WorkspacePremium
+                                        ConsortiumViewMode.SUPPLIER_PANEL -> Icons.Rounded.LocalShipping
+                                        else -> Icons.Rounded.DashboardCustomize
+                                    }
+                                    val iconTint = when (viewMode) {
+                                        ConsortiumViewMode.FOUNDER_PANEL -> ThemeGold
+                                        ConsortiumViewMode.SUPPLIER_PANEL -> ThemePositive
+                                        else -> ThemeNeonCyan
+                                    }
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            imageVector = Icons.Rounded.DashboardCustomize,
+                                            imageVector = iconVector,
                                             contentDescription = null,
-                                            tint = ThemeNeonCyan,
+                                            tint = iconTint,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -257,20 +292,30 @@ fun MegaProjectHubScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 CurrencyText(
-                                    text = if (viewMode == ConsortiumViewMode.HUB) tr("Konsorsiyum Merkezi", "Consortium Hub") else tr("Yönetim Paneli", "Management Board"),
+                                    text = when (viewMode) {
+                                        ConsortiumViewMode.FOUNDER_PANEL -> tr("👑 Kurucu Yönetim Paneli", "👑 Founder Executive Board")
+                                        ConsortiumViewMode.SUPPLIER_PANEL -> tr("🏭 Tedarikçi Operasyon Masası", "🏭 Supplier Operations Desk")
+                                        ConsortiumViewMode.MANAGEMENT -> tr("Yönetim Paneli", "Management Board")
+                                        else -> tr("Konsorsiyum Merkezi", "Consortium Hub")
+                                    },
                                     color = Color.White,
                                     fontWeight = FontWeight.Black,
-                                    fontSize = 16.sp
+                                    fontSize = 15.5.sp
                                 )
                                 CurrencyText(
-                                    text = if (viewMode == ConsortiumViewMode.HUB) tr("Global ortaklık fırsatları", "Global partnership opportunities") else tr("Sahibi ve ortağı olduğun projeler", "Projects you own or partner in"),
+                                    text = when (viewMode) {
+                                        ConsortiumViewMode.FOUNDER_PANEL -> tr("İhale açma, sevkiyat yönetimi ve doğrudan pazara sürüm", "Tenders, shipments and direct market release")
+                                        ConsortiumViewMode.SUPPLIER_PANEL -> tr("Sözleşme imzalama, sevkiyat ilerlemesi ve hakediş tahsili", "Contract signing, live shipment bars and payout claims")
+                                        ConsortiumViewMode.MANAGEMENT -> tr("Sahibi ve ortağı olduğun projeler", "Projects you own or partner in")
+                                        else -> tr("Global ortaklık fırsatları ve açık tedarik kotaları", "Global partnership opportunities and open supply quotas")
+                                    },
                                     color = Color.LightGray,
-                                    fontSize = 11.sp
+                                    fontSize = 10.5.sp
                                 )
                             }
                         }
                         
-                        if (viewMode == ConsortiumViewMode.MANAGEMENT) {
+                        if (viewMode != ConsortiumViewMode.HUB) {
                             Surface(
                                 shape = CircleShape,
                                 color = Color.White.copy(alpha = 0.1f),
@@ -285,8 +330,90 @@ fun MegaProjectHubScreen(
                         }
                     }
                     
+                    Spacer(modifier = Modifier.height(12.dp))
+                    // Role Switcher Tabs: [ 🏭 Tedarikçi Paneli ] [ 👑 Kurucu Paneli ] [ 🌐 Konsorsiyumlar ]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (viewMode == ConsortiumViewMode.SUPPLIER_PANEL) ThemePositive.copy(alpha = 0.25f) else Color(0xFF1E293B).copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, if (viewMode == ConsortiumViewMode.SUPPLIER_PANEL) ThemePositive else Color.White.copy(alpha = 0.1f)),
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .clickable {
+                                    focusedSupplierProject = null
+                                    viewMode = ConsortiumViewMode.SUPPLIER_PANEL
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.LocalShipping, contentDescription = null, tint = if (viewMode == ConsortiumViewMode.SUPPLIER_PANEL) ThemePositive else Color.Gray, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                CurrencyText(
+                                    text = tr("🏭 Tedarikçi (${supplierProjects.size})", "🏭 Supplier (${supplierProjects.size})"),
+                                    color = if (viewMode == ConsortiumViewMode.SUPPLIER_PANEL) Color.White else Color.Gray,
+                                    fontWeight = if (viewMode == ConsortiumViewMode.SUPPLIER_PANEL) FontWeight.Black else FontWeight.Normal,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (viewMode == ConsortiumViewMode.FOUNDER_PANEL) ThemeGold.copy(alpha = 0.25f) else Color(0xFF1E293B).copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, if (viewMode == ConsortiumViewMode.FOUNDER_PANEL) ThemeGold else Color.White.copy(alpha = 0.1f)),
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .clickable { viewMode = ConsortiumViewMode.FOUNDER_PANEL }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.WorkspacePremium, contentDescription = null, tint = if (viewMode == ConsortiumViewMode.FOUNDER_PANEL) ThemeGold else Color.Gray, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                CurrencyText(
+                                    text = tr("👑 Kurucu (${founderProjects.size})", "👑 Founder (${founderProjects.size})"),
+                                    color = if (viewMode == ConsortiumViewMode.FOUNDER_PANEL) ThemeGold else Color.Gray,
+                                    fontWeight = if (viewMode == ConsortiumViewMode.FOUNDER_PANEL) FontWeight.Black else FontWeight.Normal,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (viewMode == ConsortiumViewMode.HUB) ThemeNeonCyan.copy(alpha = 0.25f) else Color(0xFF1E293B).copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, if (viewMode == ConsortiumViewMode.HUB) ThemeNeonCyan else Color.White.copy(alpha = 0.1f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { viewMode = ConsortiumViewMode.HUB }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Hub, contentDescription = null, tint = if (viewMode == ConsortiumViewMode.HUB) ThemeNeonCyan else Color.Gray, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                CurrencyText(
+                                    text = tr("Konsorsiyumlar", "Consortiums"),
+                                    color = if (viewMode == ConsortiumViewMode.HUB) Color.White else Color.Gray,
+                                    fontWeight = if (viewMode == ConsortiumViewMode.HUB) FontWeight.Black else FontWeight.Normal,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+
                     if (viewMode == ConsortiumViewMode.HUB) {
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -294,50 +421,30 @@ fun MegaProjectHubScreen(
                             AppButton(
                                 onClick = { showCreateDialog = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = ThemeGold, contentColor = Color.Black),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).height(34.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                CurrencyText(tr("Konsorsiyum Kur", "Establish Consortium"), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                CurrencyText(tr("+ Yeni Konsorsiyum Kur", "+ Establish Consortium"), fontWeight = FontWeight.Black, fontSize = 10.5.sp)
                             }
-                            
+
                             AppButton(
-                                onClick = { viewMode = ConsortiumViewMode.MANAGEMENT },
-                                colors = ButtonDefaults.buttonColors(containerColor = ThemeNeonCyan.copy(alpha = 0.15f), contentColor = ThemeNeonCyan),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                CurrencyText(tr("Yönetim Paneli", "Management Board"), fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            }
-                        }
-                        
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AppButton(
-                                onClick = { selectedTabFilter = 0 },
+                                onClick = { selectedTabFilter = if (selectedTabFilter == 0) 1 else 0 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (selectedTabFilter == 0) Color(0xFF1E293B) else Color.Transparent,
-                                    contentColor = if (selectedTabFilter == 0) Color.White else Color.Gray
+                                    containerColor = if (selectedTabFilter == 1) ThemeNeonCyan.copy(alpha = 0.25f) else Color(0xFF1E293B),
+                                    contentColor = if (selectedTabFilter == 1) ThemeNeonCyan else Color.White
                                 ),
-                                modifier = Modifier.weight(1f).height(32.dp),
-                                contentPadding = PaddingValues(0.dp)
+                                modifier = Modifier.weight(1f).height(34.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp)
                             ) {
-                                CurrencyText(tr("Tüm Konsorsiyumlar", "All Consortiums"), fontWeight = if (selectedTabFilter == 0) FontWeight.Bold else FontWeight.Normal, fontSize = 11.sp)
-                            }
-                            AppButton(
-                                onClick = { selectedTabFilter = 1 },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (selectedTabFilter == 1) Color(0xFF1E293B) else Color.Transparent,
-                                    contentColor = if (selectedTabFilter == 1) Color.White else Color.Gray
-                                ),
-                                modifier = Modifier.weight(1f).height(32.dp),
-                                contentPadding = PaddingValues(0.dp)
-                            ) {
-                                CurrencyText(tr("Açık İlanlar", "Open Bids"), fontWeight = if (selectedTabFilter == 1) FontWeight.Bold else FontWeight.Normal, fontSize = 11.sp)
+                                Icon(Icons.Rounded.FilterList, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                CurrencyText(
+                                    text = if (selectedTabFilter == 1) tr("Açık İlanlar (${openSlotsProjectsCount})", "Open Bids (${openSlotsProjectsCount})") else tr("Tüm Projeler", "All Projects"),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp
+                                )
                             }
                         }
 
@@ -405,6 +512,18 @@ fun MegaProjectHubScreen(
                     }
                 }
             }
+
+            // ================= EMBEDDED CONSORTIUM, BORSA & PR MANAGER DRAWER =================
+            Spacer(modifier = Modifier.height(6.dp))
+            com.example.ui.components.ContextualManagerDrawer(
+                domainType = com.example.ui.components.ManagerDomainType.CONSORTIUM,
+                managers = uiState.managers,
+                playerMoney = playerEntity?.money ?: 0L,
+                playerGems = playerEntity?.gems ?: 0,
+                onIntent = onIntent,
+                customTitleTr = "KONSORSİYUM, BORSA & PR YÖNETİCİLERİ",
+                customTitleEn = "CONSORTIUM, BORSA & PR MANAGERS"
+            )
 
             // ================= CONSORTIUM CRISIS BANNER =================
             AnimatedVisibility(
@@ -520,12 +639,115 @@ fun MegaProjectHubScreen(
                                             items(hubProjects, key = { it.id }) { project ->
                                                 MegaProjectGridItem(
                                                     project = project,
-                                                    onClick = { selectedGridProject = project }
+                                                    onClick = {
+                                                        val isFounderOfProject = founderProjects.any { it.id == project.id }
+                                                        if (isFounderOfProject) {
+                                                            viewMode = ConsortiumViewMode.FOUNDER_PANEL
+                                                        } else {
+                                                            focusedSupplierProject = project
+                                                            viewMode = ConsortiumViewMode.SUPPLIER_PANEL
+                                                        }
+                                                    }
                                                 )
                                             }
                                         }
                                     }
                                 }
+                            } else if (currentMode == ConsortiumViewMode.FOUNDER_PANEL) {
+                                // ================= FOUNDER EXECUTIVE PANEL VIEW =================
+                                if (founderProjects.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = Color(0xFF101828).copy(alpha = 0.8f)
+                                            ),
+                                            border = BorderStroke(1.2.dp, ThemeGold.copy(alpha = 0.6f)),
+                                            shape = RoundedCornerShape(16.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(24.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(72.dp)
+                                                        .clip(CircleShape)
+                                                        .background(ThemeGold.copy(alpha = 0.15f))
+                                                        .border(1.5.dp, ThemeGold.copy(alpha = 0.5f), CircleShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.WorkspacePremium,
+                                                        contentDescription = null,
+                                                        tint = ThemeGold,
+                                                        modifier = Modifier.size(38.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(14.dp))
+                                                CurrencyText(
+                                                    text = tr("Henüz Kurucusu Olduğunuz Bir Konsorsiyum Yok", "No Consortiums Founded by You Yet"),
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 16.sp,
+                                                    color = Color.White,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                                )
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                CurrencyText(
+                                                    text = tr("Kendi konsorsiyumunu kurarak liderliği üstlen, hammadde ihtiyaçları için tedarikçilere ihale aç ve seri üretilen nihai ürünleri doğrudan pazara sürerek holdingini büyüt.", "Establish your consortium to take the lead, broadcast tenders for required materials, and sell mass-produced products directly to market."),
+                                                    fontSize = 12.5.sp,
+                                                    color = Color.LightGray,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                                )
+                                                Spacer(modifier = Modifier.height(18.dp))
+                                                AppButton(
+                                                    onClick = { showCreateDialog = true },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ThemeGold, contentColor = Color.Black)
+                                                ) {
+                                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    CurrencyText(tr("+ Yeni Konsorsiyum Kur & Lider Ol", "+ Establish Consortium & Lead"), fontWeight = FontWeight.Black, fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        contentPadding = PaddingValues(bottom = 16.dp)
+                                    ) {
+                                        items(founderProjects, key = { it.id }) { project ->
+                                            ConsortiumFounderExecutivePanel(
+                                                project = project,
+                                                uiState = uiState,
+                                                viewModel = viewModel,
+                                                onAdvanceStage = { viewModel.handleIntent(com.example.viewmodel.GameIntent.AdvanceMegaProjectStage(project.id)) },
+                                                onStartNewBatch = { viewModel.handleIntent(com.example.viewmodel.GameIntent.ResetConsortiumNewBatch(project.id)) },
+                                                onOpenChat = {
+                                                    activeChatProject = project
+                                                    viewModel.handleIntent(com.example.viewmodel.GameIntent.ListenToConsortiumChat(project.id))
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (currentMode == ConsortiumViewMode.SUPPLIER_PANEL) {
+                                // ================= 3-STEP DIRECT SUPPLIER CONSOLE =================
+                                ConsortiumSimpleSupplierConsole(
+                                    megaProjects = megaProjects,
+                                    uiState = uiState,
+                                    viewModel = viewModel,
+                                    focusedProject = focusedSupplierProject?.let { fp -> megaProjects.find { it.id == fp.id } },
+                                    onClearFocusedProject = { focusedSupplierProject = null },
+                                    onDeliverClick = { proj, s -> selectedDeliverySlotProject = Pair(proj, s) },
+                                    onNavigateToMarket = onNavigateToMarket,
+                                    onNavigateToFacilities = onNavigateToFacilities
+                                )
                             } else {
                                 // ================= MANAGEMENT VIEW =================
                                 // Sadece oyuncunun dahil olduğu projeler
@@ -653,10 +875,11 @@ fun MegaProjectHubScreen(
                                         }
                                     }
                                 }
+                            }
+                    }
                 }
             }
         }
-    }
 
     // ================= GRID PROJECT DIALOG =================
     selectedGridProject?.let { proj ->
@@ -791,7 +1014,6 @@ fun MegaProjectHubScreen(
             }
         )
     }
-        }
     }
 }
 
@@ -1753,6 +1975,18 @@ fun MegaProjectCard(
                                     }
                                 }
 
+                                // Kurucu Masası (Lider için Özel Yönetim Masası)
+                                if (isLeader) {
+                                    ConsortiumFounderExecutivePanel(
+                                        project = project,
+                                        uiState = uiState,
+                                        viewModel = viewModel,
+                                        onAdvanceStage = onAdvanceStage,
+                                        onStartNewBatch = onStartNewBatch,
+                                        onOpenChat = onOpenChat
+                                    )
+                                }
+
                                 // Tedarikçi Kotaları Başlığı
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1760,7 +1994,7 @@ fun MegaProjectCard(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     CurrencyText(
-                                        text = tr("📋 Tedarikçi Kotaları & Hammaddeler", "📋 Supplier Quotas & Materials"),
+                                        text = tr("📋 Tedarikçi Sözleşmeleri & Hammaddeler", "📋 Supplier Contracts & Materials"),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Black,
                                         color = Color.White
@@ -1772,19 +2006,14 @@ fun MegaProjectCard(
                                     )
                                 }
 
-                                // Slots Cards
+                                // Tedarikçi Sözleşme Kartları (Yüzdelik Loading Bar ve Hakediş Tahsili)
                                 project.slots.forEach { slot ->
-                                    ConsortiumSlotItemCard(
+                                    ConsortiumSupplierContractCard(
                                         project = project,
                                         slot = slot,
                                         uiState = uiState,
                                         viewModel = viewModel,
-                                        isLeader = isLeader,
-                                        onJoinSlot = onJoinSlot,
                                         onDeliverClick = onDeliverClick,
-                                        onLeaveSlot = onLeaveSlot,
-                                        onTakeoverBottleneck = onTakeoverBottleneck,
-                                        onKickPartnerFromSlot = onKickPartnerFromSlot,
                                         onNavigateToMarket = onNavigateToMarket,
                                         onNavigateToFacilities = onNavigateToFacilities
                                     )

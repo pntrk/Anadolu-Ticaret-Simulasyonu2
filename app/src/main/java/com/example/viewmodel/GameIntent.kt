@@ -36,7 +36,7 @@ sealed interface GameIntent {
     
     // Phase 2 - Assets & Production Intents
     data class ToggleManagerActive(val managerId: String) : GameIntent
-    data class HireManager(val managerId: String) : GameIntent
+    data class HireManager(val managerId: String, val contextKey: String = "") : GameIntent
     data class FireManager(val managerId: String) : GameIntent
     data class UpgradeManager(val managerId: String) : GameIntent
     object ToggleAllManagersActiveStatus : GameIntent
@@ -58,6 +58,8 @@ sealed interface GameIntent {
     data class QuickProduceForBulletinOpportunity(val opportunityId: String) : GameIntent
     data class QuickSellForBulletinOpportunity(val opportunityId: String) : GameIntent
     object SyncBulletinProgressFromInventory : GameIntent
+    data class FulfillUrgentTender(val tenderId: String) : GameIntent
+    data class ClaimAchievementReward(val achievementId: String) : GameIntent
 
     
     // Facility Warehouse Intents

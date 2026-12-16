@@ -31,11 +31,15 @@ data class DailyQuest(
     val targetAmount: Long,
     val currentProgress: Long = 0L,
     val rewardMoney: Long = 250_000L,
-    val rewardGems: Int = 5,
-    val rewardSeasonXp: Int = 100,
+    val rewardGems: Int = 0,
+    val rewardSeasonXp: Int = 120,
     val isClaimed: Boolean = false,
     val type: QuestType,
-    val targetRoute: String = "home"
+    val targetRoute: String = "home",
+    val categoryTr: String = "TİCARET",
+    val categoryEn: String = "TRADE",
+    val difficultyTr: String = "Normal",
+    val difficultyEn: String = "Standard"
 ) {
     val isCompleted: Boolean
         get() = currentProgress >= targetAmount
@@ -45,7 +49,27 @@ data class DailyQuest(
 }
 
 /**
- * Season Pass Milestone Tier.
+ * Progressive Daily Milestone & Grand Chest Model (2/5, 4/5, 5/5).
+ */
+@Serializable
+data class DailyCompletionMilestone(
+    val requiredCompletedCount: Int,
+    val titleTr: String,
+    val titleEn: String,
+    val subtitleTr: String,
+    val subtitleEn: String,
+    val baseRewardMoney: Long,
+    val rewardXp: Int,
+    val rewardGems: Int = 0,
+    val bonusCommodityId: String = "",
+    val bonusCommodityNameTr: String = "",
+    val bonusCommodityNameEn: String = "",
+    val bonusCommodityQuantity: Int = 0,
+    val isGrandChest: Boolean = false
+)
+
+/**
+ * Legacy SeasonPassTier kept only for JSON deserialization backward-compatibility if needed.
  */
 @Serializable
 data class SeasonPassTier(
@@ -62,7 +86,7 @@ data class SeasonPassTier(
 )
 
 /**
- * Consolidated State of Daily Quests and Season Battle Pass.
+ * Consolidated State of Daily Quests, Daily Streak, and Progressive Milestone Chests.
  */
 @Serializable
 data class DailyQuestState(
@@ -73,5 +97,16 @@ data class DailyQuestState(
     val isVipPassUnlocked: Boolean = false,
     val claimedFreeTiers: Set<Int> = emptySet(),
     val claimedVipTiers: Set<Int> = emptySet(),
-    val claimedQuestIdsToday: Set<String> = emptySet()
-)
+    val claimedQuestIdsToday: Set<String> = emptySet(),
+    val currentStreak: Int = 1,
+    val lastStreakDateKey: String = "",
+    val claimedMilestonesToday: Set<Int> = emptySet(),
+    val isGrandChestClaimedToday: Boolean = false,
+    val questRerollsUsedToday: Int = 0
+) {
+    val completedQuestsCount: Int
+        get() = quests.count { it.isCompleted || it.isClaimed || claimedQuestIdsToday.contains(it.id) }
+
+    val claimedQuestsCount: Int
+        get() = quests.count { it.isClaimed || claimedQuestIdsToday.contains(it.id) }
+}

@@ -49,11 +49,11 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlin.math.ln
 
+import com.example.data.quest.DailyCompletionMilestone
 import com.example.data.quest.DailyQuest
 import com.example.data.quest.DailyQuestManager
 import com.example.data.quest.DailyQuestState
 import com.example.data.quest.QuestType
-import com.example.data.quest.SeasonPassTier
 
 data class DailyRewardData(
     val streakDay: Int,
@@ -79,18 +79,48 @@ data class OfflineEarningsData(
 
 class GameViewModel(internal val repository: GameRepository) : ViewModel() {
 
+    internal val _levelUpCelebrationEvent = MutableStateFlow<com.example.ui.components.LevelUpCelebrationData?>(null)
+    val levelUpCelebrationEvent: StateFlow<com.example.ui.components.LevelUpCelebrationData?> = _levelUpCelebrationEvent.asStateFlow()
+
+    fun dismissLevelUpCelebration() {
+        _levelUpCelebrationEvent.value = null
+    }
+
     internal fun processXpGain(xpGained: Int, currentPlayerState: PlayerEntity? = null) {
         val p = currentPlayerState ?: player.value ?: return
         val newXp = p.xp + xpGained
         val newLevel = com.example.data.XpLevelEngine.calculateLevel(newXp.toLong())
         viewModelScope.launch {
             if (newLevel > p.level) {
-                repository.updatePlayer(p.copy(xp = newXp, level = newLevel))
+                var totalRewardMoney = 0L
+                var totalRewardGems = 0
+                for (lvl in (p.level + 1)..newLevel) {
+                    totalRewardMoney += com.example.data.XpLevelEngine.getLevelUpRewardMoney(lvl)
+                    totalRewardGems += com.example.data.XpLevelEngine.getLevelUpRewardGems(lvl)
+                }
+                val updatedPlayer = p.copy(
+                    xp = newXp,
+                    level = newLevel,
+                    money = p.money + totalRewardMoney,
+                    gems = p.gems + totalRewardGems
+                )
+                repository.updatePlayer(updatedPlayer)
+                _levelUpCelebrationEvent.value = com.example.ui.components.LevelUpCelebrationData(
+                    previousLevel = p.level,
+                    newLevel = newLevel,
+                    rewardMoney = totalRewardMoney,
+                    rewardGems = totalRewardGems,
+                    rankTitleTr = com.example.data.XpLevelEngine.getLevelRankTitle(newLevel, false),
+                    rankTitleEn = com.example.data.XpLevelEngine.getLevelRankTitle(newLevel, true),
+                    milestoneUnlockTr = com.example.data.XpLevelEngine.getMilestoneUnlockDescription(newLevel, false),
+                    milestoneUnlockEn = com.example.data.XpLevelEngine.getMilestoneUnlockDescription(newLevel, true)
+                )
                 SmartNotificationManager.show(
-                    "Tebrikler! Seviye atladınız: Seviye $newLevel 🎉",
-                    "Congratulations! You leveled up: Level $newLevel 🎉",
+                    "🎉 Seviye Atladınız: Seviye $newLevel! (+₳${com.example.ui.components.formatMoney(totalRewardMoney)} & +$totalRewardGems 💎)",
+                    "🎉 Level Up: Level $newLevel! (+₳${com.example.ui.components.formatMoney(totalRewardMoney)} & +$totalRewardGems 💎)",
                     NotificationType.SUCCESS
                 )
+                saveEconomicDataToDataStore(customPlayer = updatedPlayer, immediate = true)
             } else {
                 repository.updatePlayer(p.copy(xp = newXp))
             }
@@ -184,7 +214,7 @@ class GameViewModel(internal val repository: GameRepository) : ViewModel() {
             is GameIntent.WithdrawDeposit -> withdrawDeposit(intent.amount)
             is GameIntent.SellGuildShares -> sellGuildShares(intent.guildId, intent.count)
             is GameIntent.ToggleManagerActive -> toggleManagerActive(intent.managerId)
-            is GameIntent.HireManager -> hireManager(intent.managerId)
+            is GameIntent.HireManager -> hireManager(intent.managerId, intent.contextKey)
             is GameIntent.FireManager -> fireManager(intent.managerId)
             is GameIntent.UpgradeManager -> upgradeManager(intent.managerId)
             is GameIntent.ToggleAllManagersActiveStatus -> toggleAllManagersActiveStatus()
@@ -244,6 +274,121 @@ class GameViewModel(internal val repository: GameRepository) : ViewModel() {
             is GameIntent.QuickProduceForBulletinOpportunity -> quickProduceForBulletinOpportunity(intent.opportunityId)
             is GameIntent.QuickSellForBulletinOpportunity -> quickSellForBulletinOpportunity(intent.opportunityId)
             is GameIntent.SyncBulletinProgressFromInventory -> syncBulletinProgressFromInventory()
+            is GameIntent.FulfillUrgentTender -> fulfillUrgentTender(intent.tenderId)
+            is GameIntent.ClaimAchievementReward -> claimAchievementReward(intent.achievementId)
+        }
+    }
+
+    fun fulfillUrgentTender(tenderId: String) {
+        viewModelScope.launch {
+            val p = player.value ?: return@launch
+            val inv = inventory.value
+            val prices = marketPrices.value
+            val tenders = com.example.data.GamificationEngine.computeActiveUrgentTenders(
+                playerLevel = p.level,
+                inventory = inv,
+                marketPrices = prices
+            )
+            val tender = tenders.find { it.id == tenderId } ?: return@launch
+            if (tender.isCompleted) {
+                SmartNotificationManager.show(
+                    "Bu acil ihale kontratı zaten tamamlandı!",
+                    "This urgent tender contract has already been fulfilled!",
+                    NotificationType.ALERT
+                )
+                return@launch
+            }
+            val currentStock = inv.find { it.itemId.equals(tender.productId, ignoreCase = true) }?.quantity ?: 0
+            if (currentStock < tender.requiredQuantity) {
+                SmartNotificationManager.show(
+                    "${tender.cityName} ihalesi için ${tender.requiredQuantity}T ${tender.productNameTr} gerekli! (Stok: ${currentStock}T)",
+                    "${tender.requiredQuantity}T ${tender.productNameEn} required for ${tender.cityName} tender! (In Stock: ${currentStock}T)",
+                    NotificationType.ALERT
+                )
+                return@launch
+            }
+
+            // Deduct stock
+            val remainingQty = (currentStock - tender.requiredQuantity).coerceAtLeast(0)
+            repository.insertInventory(com.example.data.InventoryEntity(tender.productId, remainingQty))
+
+            // Grant rewards
+            val newXp = p.xp + tender.rewardXp
+            val newLevel = com.example.data.XpLevelEngine.calculateLevel(newXp.toLong()).coerceAtLeast(p.level)
+            val updatedPlayer = p.copy(
+                money = p.money + tender.rewardMoney,
+                gems = p.gems + tender.rewardGems,
+                xp = newXp,
+                level = newLevel
+            )
+            repository.updatePlayer(updatedPlayer)
+            com.example.data.GamificationEngine.markTenderCompleted(tender.id)
+            updateDailyQuestProgress(QuestType.LOGISTICS_DELIVERY, tender.requiredQuantity.toLong())
+            updateDailyQuestProgress(QuestType.SELL_COMMODITY, tender.requiredQuantity.toLong())
+
+            com.example.data.GamificationEngine.emitFloatingReward(
+                titleTr = "${tender.cityName} İhalesi Teslim Edildi",
+                titleEn = "${tender.cityName} Tender Fulfilled",
+                moneyDelta = tender.rewardMoney,
+                xpDelta = tender.rewardXp,
+                gemsDelta = tender.rewardGems,
+                badgeEmoji = "🚛"
+            )
+            com.example.ui.components.ParticleManager.spawnCelebration()
+            SmartNotificationManager.show(
+                "⚡ ${tender.cityName} Acil İhalesi Tamamlandı! +₳${com.example.ui.components.formatMoney(tender.rewardMoney)}, +${tender.rewardXp} TP ve +${tender.rewardGems} 💎 kazandınız!",
+                "⚡ ${tender.cityName} Urgent Tender Fulfilled! Earned +₳${com.example.ui.components.formatMoney(tender.rewardMoney)}, +${tender.rewardXp} XP and +${tender.rewardGems} 💎!",
+                NotificationType.SUCCESS
+            )
+            saveEconomicDataToDataStoreSuspend(customPlayer = updatedPlayer)
+        }
+    }
+
+    fun claimAchievementReward(achievementId: String) {
+        viewModelScope.launch {
+            val p = player.value ?: return@launch
+            val state = _uiState.value
+            val dominance = com.example.data.GamificationEngine.computeRegionalDominance(state.businesses)
+            val achievements = com.example.data.GamificationEngine.computeAchievements(
+                player = p,
+                businesses = state.businesses,
+                inventory = state.inventoryState.items,
+                regionalDominance = dominance,
+                questState = _dailyQuestState.value,
+                researchLevels = state.hrState.researchLevels,
+                netWorth = state.netWorth
+            )
+            val badge = achievements.find { it.id == achievementId } ?: return@launch
+            if (!badge.isClaimable) return@launch
+
+            val nextRankToClaim = (badge.claimedTierRank + 1).coerceAtMost(badge.currentTier.rank)
+            com.example.data.GamificationEngine.markAchievementTierClaimed(badge.id, nextRankToClaim)
+
+            val newXp = p.xp + badge.rewardXp
+            val newLevel = com.example.data.XpLevelEngine.calculateLevel(newXp.toLong()).coerceAtLeast(p.level)
+            val updatedPlayer = p.copy(
+                money = p.money + badge.rewardMoney,
+                gems = p.gems + badge.rewardGems,
+                xp = newXp,
+                level = newLevel
+            )
+            repository.updatePlayer(updatedPlayer)
+
+            com.example.data.GamificationEngine.emitFloatingReward(
+                titleTr = "${badge.titleTr} (${badge.currentTier.labelTr})",
+                titleEn = "${badge.titleEn} (${badge.currentTier.labelEn})",
+                moneyDelta = badge.rewardMoney,
+                xpDelta = badge.rewardXp,
+                gemsDelta = badge.rewardGems,
+                badgeEmoji = badge.badgeEmoji
+            )
+            com.example.ui.components.ParticleManager.spawnCelebration()
+            SmartNotificationManager.show(
+                "🏅 Başarım Rozeti Açıldı: ${badge.titleTr} (${badge.currentTier.labelTr})! Unvan: ${badge.prestigeTitleTr}",
+                "🏅 Achievement Badge Unlocked: ${badge.titleEn} (${badge.currentTier.labelEn})! Title: ${badge.prestigeTitleEn}",
+                NotificationType.SUCCESS
+            )
+            saveEconomicDataToDataStoreSuspend(customPlayer = updatedPlayer)
         }
     }
 
@@ -937,6 +1082,7 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
             val gemMsg = if (requiresGems) " + $realGemCost 💎" else if (isEn) " (0 💎 • Cash Only)" else " (0 💎 • Sadece Nakit)"
             val msg = if (isEn) "🔬 R&D Research Started: $techName (Lvl ${currentLevel + 1}) • ₳${com.example.ui.components.formatMoney(realCost)}$gemMsg" else "🔬 Ar-Ge Araştırması Başlatıldı: $techName (Lvl ${currentLevel + 1}) • ₳${com.example.ui.components.formatMoney(realCost)}$gemMsg"
             SmartNotificationManager.show(msg, NotificationType.SUCCESS)
+            updateDailyQuestProgress(QuestType.RD_INVEST, 1L)
         }
     }
 
@@ -981,10 +1127,11 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
 
     fun skipProductionWithGems(productId: String) {
         val p = player.value ?: return
+        val activeProd = _activeProductions.value.find { it.productId == productId }
         val currentProg = _productionProgress.value[productId] ?: 0f
-        val totalDur = _productionDurations.value[productId] ?: 0L
-        val remainingTimeMs = ((1f - currentProg) * totalDur).toLong()
-        val gemCost = kotlin.math.max(1, (remainingTimeMs / 3_600_000L).toInt())
+        val totalDur = activeProd?.totalDurationMs ?: (_productionDurations.value[productId] ?: 0L)
+        val remainingTimeMs = activeProd?.getRemainingTimeMs() ?: ((1f - currentProg) * totalDur).toLong().coerceAtLeast(0L)
+        val gemCost = kotlin.math.ceil(remainingTimeMs / 3_600_000.0).toInt().coerceAtLeast(1)
 
         if (p.gems < gemCost) {
             SmartNotificationManager.show("Yetersiz Elmas! Gerekli: $gemCost 💎", "Insufficient Gems! Required: $gemCost 💎", NotificationType.ALERT)
@@ -1006,6 +1153,100 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
             val isEn = _selectedLanguage.value == "en"
             val msg = if (isEn) "⚡ Production Sped Up for $gemCost Gems! 🚀" else "⚡ Üretim $gemCost Elmas Harcanarak Hızlandırıldı! 🚀"
             SmartNotificationManager.show(msg, NotificationType.SUCCESS)
+        }
+    }
+
+    fun reduceResearchTimeOneHour(techId: String) {
+        val baseId = techId.removePrefix("tech_")
+        val endTime = _activeResearches.value[baseId] ?: _activeResearches.value["tech_$baseId"] ?: return
+        val newEndTime = endTime - 3_600_000L
+        val now = System.currentTimeMillis()
+        if (newEndTime <= now) {
+            completeResearch(baseId)
+        } else {
+            val updated = _activeResearches.value.toMutableMap()
+            updated[baseId] = newEndTime
+            _activeResearches.value = updated
+            if (_activeResearchTechKey.value == baseId) {
+                _researchEndTimeMs.value = newEndTime
+                _researchRemainingMs.value = (newEndTime - now).coerceAtLeast(0L)
+            }
+            saveEconomicDataToDataStore(immediate = true)
+        }
+        SmartNotificationManager.show("📺 Reklam İzleme Ödülü: Araştırma süresi 1 Saat kısaltıldı!", "📺 Ad Reward: Research timer reduced by 1 Hour!", NotificationType.SUCCESS)
+    }
+
+    fun reduceProductionTimeOneHour(productId: String) {
+        val existingProd = _activeProductions.value.find { it.productId == productId }
+        if (existingProd != null) {
+            val newStart = existingProd.startTimeMs - 3_600_000L
+            val updatedProd = existingProd.copy(startTimeMs = newStart)
+            if (updatedProd.getRemainingTimeMs() <= 0L) {
+                completeActiveProduction(updatedProd, isOffline = false, isSilent = false, forceComplete = true)
+            } else {
+                _activeProductions.update { list -> list.map { if (it.id == existingProd.id) updatedProd else it } }
+                _productionProgress.update { map -> map + (productId to updatedProd.getProgress()) }
+                saveEconomicDataToDataStore(immediate = true)
+            }
+        } else {
+            _productionSkip.update { it + productId }
+        }
+        SmartNotificationManager.show("📺 Reklam İzleme Ödülü: Üretim süresi 1 Saat kısaltıldı!", "📺 Ad Reward: Production timer reduced by 1 Hour!", NotificationType.SUCCESS)
+    }
+
+    fun reduceBusinessConstructionOrUpgradeOneHour(businessId: Int) {
+        val biz = businesses.value.find { it.id == businessId } ?: return
+        val now = com.example.data.security.TimeSecurityManager.getSecureCurrentTimeMs()
+        viewModelScope.launch {
+            if (biz.isConstructing && biz.constructionEndTime != null) {
+                val newEnd = biz.constructionEndTime - 3_600_000L
+                if (newEnd <= now) {
+                    completeFacilityConstruction(biz)
+                } else {
+                    repository.updateBusiness(biz.copy(constructionEndTime = newEnd))
+                }
+                SmartNotificationManager.show("📺 Reklam İzleme Ödülü: İnşaat süresi 1 Saat kısaltıldı!", "📺 Ad Reward: Construction timer reduced by 1 Hour!", NotificationType.SUCCESS)
+            } else if (biz.isUpgrading && biz.upgradeEndTime != null) {
+                val newEnd = biz.upgradeEndTime - 3_600_000L
+                if (newEnd <= now) {
+                    completeFacilityUpgrade(biz)
+                } else {
+                    repository.updateBusiness(biz.copy(upgradeEndTime = newEnd))
+                }
+                SmartNotificationManager.show("📺 Reklam İzleme Ödülü: Yükseltme süresi 1 Saat kısaltıldı!", "📺 Ad Reward: Upgrade timer reduced by 1 Hour!", NotificationType.SUCCESS)
+            }
+            saveEconomicDataToDataStore(immediate = true)
+        }
+    }
+
+    fun reduceDeliveryTimeOneHour(deliveryId: String) {
+        val target = _activeDeliveries.value.find { it.id == deliveryId } ?: return
+        val newStart = target.startTimeMs - 3_600_000L
+        _activeDeliveries.update { list ->
+            list.map { if (it.id == deliveryId) it.copy(startTimeMs = newStart) else it }
+        }
+        SmartNotificationManager.show("📺 Reklam İzleme Ödülü: Sevkiyat süresi 1 Saat kısaltıldı!", "📺 Ad Reward: Delivery timer reduced by 1 Hour!", NotificationType.SUCCESS)
+        saveEconomicDataToDataStore(immediate = true)
+    }
+
+    fun skipDeliveryWithGems(deliveryId: String) {
+        val target = _activeDeliveries.value.find { it.id == deliveryId } ?: return
+        val p = player.value ?: return
+        val now = System.currentTimeMillis()
+        val elapsed = now - target.startTimeMs
+        val remainingMs = (target.totalDurationMs - elapsed).coerceAtLeast(0L)
+        val gemCost = kotlin.math.ceil(remainingMs.toDouble() / 3_600_000.0).toInt().coerceAtLeast(1)
+        if (p.gems < gemCost) {
+            SmartNotificationManager.show("⚠️ Yetersiz Elmas! Bu sevkiyatı anında tamamlamak için $gemCost 💎 gerekli.", "⚠️ Insufficient Gems! Need $gemCost 💎 to complete delivery.", NotificationType.ALERT)
+            return
+        }
+        viewModelScope.launch {
+            repository.updatePlayer(p.copy(gems = (p.gems - gemCost).coerceAtLeast(0)))
+            _activeDeliveries.update { list ->
+                list.map { if (it.id == deliveryId) it.copy(startTimeMs = now - it.totalDurationMs - 1000L) else it }
+            }
+            SmartNotificationManager.show("⚡ Sevkiyat elmasla (-$gemCost 💎) anında hedefe ulaştırıldı!", "⚡ Shipment arrived immediately (-$gemCost 💎)!", NotificationType.SUCCESS)
+            saveEconomicDataToDataStore(immediate = true)
         }
     }
 
@@ -1166,8 +1407,9 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
                         cleanEmail.lowercase(),
                         cleanEmail.substringBefore("@"),
                         cleanEmail.substringBefore("@").lowercase(),
-                        cleanEmail.replace("@", "_").replace(".", "_")
-                    ).distinct()
+                        cleanEmail.replace("@", "_").replace(".", "_"),
+                        cleanEmail.lowercase().replace("@", "_").replace(".", "_")
+                    ).filter { it.isNotBlank() }.distinct()
 
                     for (candidate in searchCandidates) {
                         cloudSaveJson = com.example.data.SupabaseManager.fetchPlayerSaveData(candidate)
@@ -1186,23 +1428,49 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
 
                 // 3. Initialize repository with resolvedPlayerId
                 val snapshot = repository.initializeGame(resolvedPlayerId)
-                if (snapshot != null) {
-                    applySnapshotToState(snapshot)
+                val effectiveSnapshot = snapshot ?: repository.economicDataStore?.getEconomicSnapshot()
+                if (effectiveSnapshot != null) {
+                    applySnapshotToState(effectiveSnapshot)
                 }
 
-                val p = player.value
-                if (p != null) {
-                    val currentName = p.name
-                    val updatedName = if (displayName.isNotBlank() && (currentName == "Yeni Tüccar" || currentName == "Tüccar" || currentName.isBlank())) displayName else currentName
-                    if (updatedName != currentName) {
-                        val updatedPlayer = p.copy(name = updatedName)
-                        repository.updatePlayer(updatedPlayer)
-                    }
+                val currentSnapshotName = effectiveSnapshot?.name.orEmpty()
+                val targetName = if (displayName.isNotBlank() && (currentSnapshotName == "Yeni Tüccar" || currentSnapshotName == "Tüccar" || currentSnapshotName.isBlank())) {
+                    displayName
+                } else if (currentSnapshotName.isNotBlank()) {
+                    currentSnapshotName
+                } else {
+                    displayName.ifBlank { "Tüccar" }
                 }
 
-                val finalMoney = snapshot?.money ?: p?.money ?: 0L
-                val finalLevel = snapshot?.level ?: p?.level ?: 1
-                val wasRestored = !cloudSaveJson.isNullOrBlank() || (snapshot != null && snapshot.isDataSaved && (snapshot.hasSetWarehouse || finalMoney > 100_000L || finalLevel > 1 || (snapshot.xp ?: 0) > 0))
+                if (effectiveSnapshot != null) {
+                    val finalPlayer = PlayerEntity(
+                        id = resolvedPlayerId,
+                        name = targetName,
+                        money = effectiveSnapshot.money,
+                        loanAmount = effectiveSnapshot.loanAmount,
+                        depositBalance = effectiveSnapshot.depositBalance,
+                        dailyIncome = effectiveSnapshot.dailyIncome,
+                        dailyExpense = effectiveSnapshot.dailyExpense,
+                        totalProfit = effectiveSnapshot.totalProfit,
+                        xp = effectiveSnapshot.xp,
+                        level = effectiveSnapshot.level,
+                        inventoryCapacity = effectiveSnapshot.inventoryCapacity,
+                        currentCity = effectiveSnapshot.currentCity,
+                        isUsdAccount = false,
+                        isVip = effectiveSnapshot.isVip,
+                        gems = effectiveSnapshot.gems,
+                        lastDailyRewardMs = effectiveSnapshot.lastDailyRewardMs,
+                        loginStreak = effectiveSnapshot.loginStreak,
+                        dollarBalance = effectiveSnapshot.dollarBalance,
+                        dollarDepositBalance = effectiveSnapshot.dollarDepositBalance,
+                        dollarLoanAmount = effectiveSnapshot.dollarLoanAmount
+                    )
+                    repository.updatePlayer(finalPlayer)
+                }
+
+                val finalMoney = effectiveSnapshot?.money ?: 100_000L
+                val finalLevel = effectiveSnapshot?.level ?: 1
+                val wasRestored = !cloudSaveJson.isNullOrBlank() || (effectiveSnapshot != null && (effectiveSnapshot.hasSetWarehouse || finalMoney > 100_000L || finalLevel > 1 || effectiveSnapshot.xp > 0 || effectiveSnapshot.gems > 0))
 
                 if (wasRestored) {
                     val moneyFormatted = java.text.NumberFormat.getNumberInstance(java.util.Locale.US).format(finalMoney)
@@ -1212,7 +1480,7 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
                         NotificationType.SUCCESS
                     )
                 } else {
-                    android.util.Log.w("GameViewModel", "No cloud save found for $cleanEmail. Preserving local state without overwriting remote.")
+                    android.util.Log.w("GameViewModel", "No cloud save found for $cleanEmail. Initialized clean state.")
                 }
 
                 callback?.invoke(true, null)
@@ -2041,13 +2309,32 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
             _dailyQuestState.update { current ->
                 current.copy(
                     quests = freshQuests,
-                    lastResetDateKey = todayKey
+                    lastResetDateKey = todayKey,
+                    lastStreakDateKey = todayKey,
+                    currentStreak = current.currentStreak.coerceAtLeast(1)
                 )
             }
             needsSave = true
         } else if (isNewDay) {
+            val freshQuests = DailyQuestManager.generateFreshDailyQuests(currentLevel)
             _dailyQuestState.update { current ->
-                current.copy(lastResetDateKey = todayKey)
+                val hadActivityYesterday = current.claimedQuestIdsToday.isNotEmpty() ||
+                    current.quests.any { it.isClaimed || it.isCompleted }
+                val nextStreak = if (DailyQuestManager.isYesterday(lastKey, todayKey) && hadActivityYesterday) {
+                    current.currentStreak.coerceAtLeast(1) + 1
+                } else {
+                    1
+                }
+                current.copy(
+                    quests = freshQuests,
+                    lastResetDateKey = todayKey,
+                    lastStreakDateKey = todayKey,
+                    currentStreak = nextStreak,
+                    claimedQuestIdsToday = emptySet(),
+                    claimedMilestonesToday = emptySet(),
+                    isGrandChestClaimedToday = false,
+                    questRerollsUsedToday = 0
+                )
             }
             needsSave = true
         }
@@ -2115,7 +2402,8 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
 
         viewModelScope.launch {
             val updatedP = p.copy(
-                money = newMoney
+                money = newMoney,
+                xp = p.xp + quest.rewardSeasonXp
             )
             repository.updatePlayer(updatedP)
             saveEconomicDataToDataStoreSuspend(customPlayer = updatedP)
@@ -2124,84 +2412,178 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
             }
         }
 
-        SmartNotificationManager.show(
-            "🎯 Görev Tamamlandı! +₳${com.example.ui.components.formatMoney(quest.rewardMoney)} ve +${quest.rewardSeasonXp} TP eklendi.",
-            "🎯 Quest Completed! +₳${com.example.ui.components.formatMoney(quest.rewardMoney)} and +${quest.rewardSeasonXp} XP added.",
-            NotificationType.SUCCESS
+        com.example.data.GamificationEngine.emitFloatingReward(
+            titleTr = quest.title,
+            titleEn = quest.titleEn,
+            moneyDelta = quest.rewardMoney,
+            xpDelta = quest.rewardSeasonXp,
+            gemsDelta = quest.rewardGems,
+            badgeEmoji = "🎯"
         )
+        val completedNow = _dailyQuestState.value.completedQuestsCount
+        if (completedNow == 5 && !_dailyQuestState.value.isGrandChestClaimedToday) {
+            SmartNotificationManager.show(
+                "🏆 5/5 Günlük Görev Tamamlandı! Büyük Seri Sandığı açılmaya hazır!",
+                "🏆 5/5 Daily Quests Completed! The Grand Streak Chest is ready to claim!",
+                NotificationType.SUCCESS
+            )
+        } else {
+            SmartNotificationManager.show(
+                "🎯 Görev Tamamlandı! +₳${com.example.ui.components.formatMoney(quest.rewardMoney)} ve +${quest.rewardSeasonXp} Prestij TP eklendi.",
+                "🎯 Quest Completed! +₳${com.example.ui.components.formatMoney(quest.rewardMoney)} and +${quest.rewardSeasonXp} Prestige XP added.",
+                NotificationType.SUCCESS
+            )
+        }
     }
 
-    fun claimSeasonPassTierReward(tier: SeasonPassTier, isVip: Boolean) {
+    fun claimDailyMilestoneReward(milestone: DailyCompletionMilestone) {
         if (!_isOnlineRegistered.value || _onlineEmail.value.isBlank() || _onlineEmail.value == "misafir_tuccar") {
             SmartNotificationManager.show(
-                "Sezon ödüllerini alabilmek için çevrimiçi oturum açmalısınız!",
-                "You must be logged in online to claim season rewards!",
+                "Sandık ödüllerini alabilmek için çevrimiçi oturum açmalısınız!",
+                "You must be logged in online to claim chest rewards!",
                 NotificationType.ALERT
             )
             return
         }
 
-        val currentXp = _dailyQuestState.value.seasonXp
-        if (currentXp < tier.requiredXp) {
+        val currentState = _dailyQuestState.value
+        val completedCount = currentState.completedQuestsCount
+        if (completedCount < milestone.requiredCompletedCount) {
             SmartNotificationManager.show(
-                "Bu kademe için yeterli Sezon TP toplanmadı!",
-                "Insufficient Season XP for this tier!",
+                "Bu ödül için ${milestone.requiredCompletedCount} günlük görev tamamlamalısınız! (Mevcut: $completedCount/5)",
+                "You need to complete ${milestone.requiredCompletedCount} daily quests for this reward! (Current: $completedCount/5)",
                 NotificationType.ALERT
             )
             return
         }
 
-        if (!isVip && _dailyQuestState.value.claimedFreeTiers.contains(tier.tierLevel)) {
+        if (currentState.claimedMilestonesToday.contains(milestone.requiredCompletedCount)) {
             SmartNotificationManager.show(
-                "Bu kademenin ücretsiz ödülü daha önce zaten alındı!",
-                "Free reward for this tier has already been claimed!",
-                NotificationType.ALERT
-            )
-            return
-        }
-        if (isVip && _dailyQuestState.value.claimedVipTiers.contains(tier.tierLevel)) {
-            SmartNotificationManager.show(
-                "Bu kademenin VIP ödülü daha önce zaten alındı!",
-                "VIP reward for this tier has already been claimed!",
-                NotificationType.ALERT
-            )
-            return
-        }
-        if (isVip && !_dailyQuestState.value.isVipPassUnlocked) {
-            SmartNotificationManager.show(
-                "VIP Ticaret Pasosu henüz açılmadı! Elmas ile VIP kilidini açabilirsiniz.",
-                "VIP Trade Pass is locked! You can unlock VIP using gems.",
+                "Bu aşama ödülü bugün zaten alındı!",
+                "This milestone reward was already claimed today!",
                 NotificationType.ALERT
             )
             return
         }
 
         val p = player.value ?: return
-        val rewardMoney = if (isVip) tier.freeRewardMoney * 2 else tier.freeRewardMoney
+        val newMoney = p.money + milestone.baseRewardMoney
+        val newGems = p.gems + milestone.rewardGems
+        val newXp = p.xp + milestone.rewardXp
+        val newSeasonXp = currentState.seasonXp + milestone.rewardXp
+        val newSeasonLevel = DailyQuestManager.computeSeasonLevel(newSeasonXp)
 
         _dailyQuestState.update { current ->
-            if (isVip) {
-                current.copy(claimedVipTiers = current.claimedVipTiers + tier.tierLevel)
-            } else {
-                current.copy(claimedFreeTiers = current.claimedFreeTiers + tier.tierLevel)
-            }
+            current.copy(
+                seasonXp = newSeasonXp,
+                seasonLevel = newSeasonLevel,
+                claimedMilestonesToday = current.claimedMilestonesToday + milestone.requiredCompletedCount,
+                isGrandChestClaimedToday = current.isGrandChestClaimedToday || milestone.isGrandChest
+            )
         }
 
         viewModelScope.launch {
             val updatedP = p.copy(
-                money = p.money + rewardMoney
+                money = newMoney,
+                gems = newGems,
+                xp = newXp
             )
             repository.updatePlayer(updatedP)
+            if (milestone.bonusCommodityId.isNotBlank() && milestone.bonusCommodityQuantity > 0) {
+                val currentQty = inventory.value.find { it.itemId == milestone.bonusCommodityId }?.quantity ?: 0
+                repository.insertInventory(
+                    com.example.data.InventoryEntity(
+                        milestone.bonusCommodityId,
+                        currentQty + milestone.bonusCommodityQuantity
+                    )
+                )
+            }
             saveEconomicDataToDataStoreSuspend(customPlayer = updatedP)
             if ((_isOnlineRegistered.value || _onlineEmail.value.isNotBlank()) && _onlineEmail.value != "misafir_tuccar") {
                 syncCloudSaveToSupabase(force = true, immediate = true, customPlayer = updatedP)
             }
         }
 
+        com.example.data.GamificationEngine.emitFloatingReward(
+            titleTr = milestone.titleTr,
+            titleEn = milestone.titleEn,
+            moneyDelta = milestone.baseRewardMoney,
+            xpDelta = milestone.rewardXp,
+            gemsDelta = milestone.rewardGems,
+            badgeEmoji = if (milestone.isGrandChest) "🎁" else "📦"
+        )
+        com.example.ui.components.ParticleManager.spawnCelebration()
+        if (milestone.isGrandChest) {
+            SmartNotificationManager.show(
+                "🎁 BÜYÜK SERİ SANDIĞI AÇILDI! +₳${com.example.ui.components.formatMoney(milestone.baseRewardMoney)}, +${milestone.bonusCommodityQuantity} Ton ${milestone.bonusCommodityNameTr} ve +${milestone.rewardGems} 💎 kazandınız!",
+                "🎁 GRAND STREAK CHEST OPENED! Earned +₳${com.example.ui.components.formatMoney(milestone.baseRewardMoney)}, +${milestone.bonusCommodityQuantity} Tons ${milestone.bonusCommodityNameEn} & +${milestone.rewardGems} 💎!",
+                NotificationType.SUCCESS
+            )
+        } else {
+            val bonusItemTr = if (milestone.bonusCommodityQuantity > 0) ", +${milestone.bonusCommodityQuantity} Ton ${milestone.bonusCommodityNameTr}" else ""
+            val bonusItemEn = if (milestone.bonusCommodityQuantity > 0) ", +${milestone.bonusCommodityQuantity} Tons ${milestone.bonusCommodityNameEn}" else ""
+            SmartNotificationManager.show(
+                "📦 ${milestone.titleTr} Alındı! +₳${com.example.ui.components.formatMoney(milestone.baseRewardMoney)}$bonusItemTr ve +${milestone.rewardXp} TP eklendi.",
+                "📦 ${milestone.titleEn} Claimed! +₳${com.example.ui.components.formatMoney(milestone.baseRewardMoney)}$bonusItemEn and +${milestone.rewardXp} XP added.",
+                NotificationType.SUCCESS
+            )
+        }
+    }
+
+    fun rerollDailyQuest(quest: DailyQuest) {
+        val currentState = _dailyQuestState.value
+        if (quest.isCompleted || quest.isClaimed || currentState.claimedQuestIdsToday.contains(quest.id)) {
+            SmartNotificationManager.show(
+                "Tamamlanmış görevler değiştirilemez!",
+                "Completed quests cannot be rerolled!",
+                NotificationType.ALERT
+            )
+            return
+        }
+
+        val p = player.value ?: return
+        val rerollsUsed = currentState.questRerollsUsedToday
+        val cost = if (rerollsUsed < DailyQuestManager.MAX_FREE_REROLLS_PER_DAY) 0L else DailyQuestManager.PAID_REROLL_COST
+
+        if (cost > 0L && p.money < cost) {
+            SmartNotificationManager.show(
+                "Görev değiştirmek için ₳${com.example.ui.components.formatMoney(cost)} nakit gerekli!",
+                "₳${com.example.ui.components.formatMoney(cost)} cash required to reroll this quest!",
+                NotificationType.ALERT
+            )
+            return
+        }
+
+        val replacement = DailyQuestManager.generateReplacementQuest(
+            currentQuests = currentState.quests,
+            questToReplace = quest,
+            playerLevel = p.level,
+            rerollCount = rerollsUsed + 1
+        )
+
+        _dailyQuestState.update { current ->
+            val updatedList = current.quests.map { if (it.id == quest.id) replacement else it }
+            current.copy(
+                quests = updatedList,
+                questRerollsUsedToday = current.questRerollsUsedToday + 1
+            )
+        }
+
+        viewModelScope.launch {
+            val updatedP = if (cost > 0L) p.copy(money = p.money - cost) else p
+            if (cost > 0L) {
+                repository.updatePlayer(updatedP)
+            }
+            saveEconomicDataToDataStoreSuspend(customPlayer = updatedP)
+            if ((_isOnlineRegistered.value || _onlineEmail.value.isNotBlank()) && _onlineEmail.value != "misafir_tuccar") {
+                syncCloudSaveToSupabase(force = true, immediate = false, customPlayer = updatedP)
+            }
+        }
+
         SmartNotificationManager.show(
-            "👑 Sezon Pasosu Seviye ${tier.tierLevel} Ödülü Alındı! +₳${com.example.ui.components.formatMoney(rewardMoney)} kazandınız.",
-            "👑 Season Pass Tier ${tier.tierLevel} Reward Claimed! Earned +₳${com.example.ui.components.formatMoney(rewardMoney)}.",
-            NotificationType.SUCCESS
+            "🔄 Görev Yenilendi: ${replacement.title}",
+            "🔄 Quest Rerolled: ${replacement.titleEn}",
+            NotificationType.INFO
         )
     }
 
@@ -2301,7 +2683,7 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
         return "${firstNames.random()} ${lastNames.random()}${suffixes.random()}"
     }
 
-    fun hireManager(managerId: String): Boolean {
+    fun hireManager(managerId: String, contextKey: String = ""): Boolean {
         val p = player.value ?: return false
         val currentList = _managers.value
         val mgr = currentList.find { it.id == managerId } ?: return false
@@ -2323,6 +2705,8 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
             efficiency = 1.0f,
             isHired = true,
             isActive = true,
+            purchasedWithDiamonds = true,
+            assignedContextKey = contextKey.ifBlank { mgr.assignedContextKey },
             actionLogs = emptyList()
         )
 
@@ -2412,7 +2796,8 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
             val updatedList = currentList.map {
                 if (it.id == managerId) it.copy(
                     level = it.level + 1,
-                    efficiency = it.efficiency + 0.25f
+                    efficiency = it.efficiency + 0.25f,
+                    purchasedWithDiamonds = true
                 ) else it
             }
             val recalculatedList = recalculateManagerSalaries(updatedList)
@@ -2570,12 +2955,11 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
                             }
                         }
                         "mgr_maintenance" -> {
-                            val livePlayer = player.value ?: return@launch
-                            // 2. BAKIM MÜDÜRÜ: Tüm Tesislerin Otomatik Onarımı ve Sıfır Yıpranma
-                            val wornBusinesses = businesses.value.filter { it.wearLevel > 0.5f }.sortedByDescending { it.wearLevel }
+                            // 2. BAKIM MÜDÜRÜ: Önleyici Tam Otomatik Bakım (Yıpranmayı %15 altında tutar)
+                            val wornBusinesses = businesses.value.filter { it.wearLevel >= 0.15f }.sortedByDescending { it.wearLevel }
                             for (target in wornBusinesses) {
                                 val currentPlayer = player.value ?: break
-                                val repairCost = 15_000L * target.level
+                                val repairCost = calculateFacilityMaintenanceCost(target)
                                 if (currentPlayer.money >= repairCost) {
                                     val updatedPlayer = currentPlayer.copy(money = currentPlayer.money - repairCost)
                                     repository.updatePlayer(updatedPlayer)
@@ -2583,7 +2967,7 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
                                     repository.updateBusiness(repaired)
                                     logManagerAction(
                                         "mgr_maintenance",
-                                        "Bakım Müdürü: ${target.type} tesisinde bakım tamamlandı (Yıpranma sıfırlandı, üretim kapasitesi korundu).",
+                                        "Önleyici Otomatik Bakım: ${target.type} tesisinde yıpranma %15 sınırında sıfırlandı (5★ kalite korundu).",
                                         -repairCost
                                     )
                                 } else {
@@ -2592,21 +2976,39 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
                             }
                         }
                         "mgr_prod" -> {
-                            // 3. ÜRETİM VE OPERASYON MÜDÜRÜ: Tüm Tesislerde Otomatik Üretim, Borsa Otomatik Tedarik & Konsorsiyum Önceliği
+                            // 3. ÜRETİM VE OPERASYON MÜDÜRÜ: Tam Otomatik Hammadde Çekimi, Önleyici Bakım, Parti Başlatma & Depo Aktarımı
                             val myBusinesses = businesses.value
                             if (myBusinesses.isNotEmpty()) {
                                 for (b in myBusinesses) {
-                                    val prod = com.example.data.Product.values().find { it.facilityId == b.type || it.id == b.type }
-                                    if (prod != null && !b.isConstructing && b.getRemainingStorageCapacity() >= 5) {
+                                    var activeBiz = b
+                                    // A. Önleyici Bakım (Aşınma >= %15 ise kalite düşüşünü önlemek için otomatik onar)
+                                    if (activeBiz.wearLevel >= 0.15f) {
+                                        val curP = player.value
+                                        val rCost = calculateFacilityMaintenanceCost(activeBiz)
+                                        if (curP != null && curP.money >= rCost) {
+                                            repository.updatePlayer(curP.copy(money = curP.money - rCost))
+                                            activeBiz = activeBiz.copy(wearLevel = 0f)
+                                            repository.updateBusiness(activeBiz)
+                                        }
+                                    }
+                                    // B. Tesis deposu %75 üzerindeyse merkez depoya otomatik aktar
+                                    val cap = activeBiz.getEffectiveStorageCapacity()
+                                    val storedTotal = activeBiz.getStoredTotalQuantity()
+                                    if (cap > 0 && storedTotal >= (cap * 0.75).toInt()) {
+                                        transferAllFacilityStockToCentral(activeBiz.id)
+                                    }
+                                    // C. Otomatik Hammadde Tedariki ve Parti Başlatma
+                                    val prod = com.example.data.Product.values().find { it.facilityId == activeBiz.type || it.id == activeBiz.type }
+                                    if (prod != null && !activeBiz.isConstructing && activeBiz.getRemainingStorageCapacity() >= 5) {
                                         if (!_productionProgress.value.containsKey(prod.id) && _activeProductions.value.none { it.productId == prod.id }) {
                                             val deficit = neededConsortiumRequirements[prod.id] ?: (10 * mgr.level)
-                                            val batchQty = minOf(deficit, b.getRemainingStorageCapacity(), (10 * mgr.level)).coerceAtLeast(1)
+                                            val batchQty = minOf(deficit, activeBiz.getRemainingStorageCapacity(), (10 * mgr.level)).coerceAtLeast(1)
                                             produce(prod.id, batchQty, isSilent = true, autoProcure = true)
                                             val isConsortiumPriority = neededConsortiumRequirements.containsKey(prod.id)
-                                            val titleText = if (isConsortiumPriority) "Üretim Müdürü (Konsorsiyum & Borsa Tedarik)" else "Üretim Müdürü"
+                                            val titleText = if (isConsortiumPriority) "Üretim Müdürü (Konsorsiyum & Otomatik Tedarik)" else "Üretim Müdürü (Tam Otomasyon)"
                                             logManagerAction(
                                                 "mgr_prod",
-                                                "$titleText: ${prod.getDisplayName()} üretimi başlatıldı ($batchQty Ton - ${b.type} tesisi, hammadde depodan/borsadan temin edildi)",
+                                                "$titleText: ${prod.getDisplayName()} üretimi başlatıldı ($batchQty Ton - hammadde otomatik çekildi, kalite kontrol edildi)",
                                                 0L
                                             )
                                         }
@@ -3338,6 +3740,7 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
         viewModelScope.launch {
             repository.consumeItem(order.itemId, order.quantity)
             onGoodsSoldForBulletin(order.itemId, p.currentCity, order.quantity)
+            updateDailyQuestProgress(QuestType.SELL_COMMODITY, order.quantity.toLong())
 
             val totalRevenue = order.quantity * order.pricePerUnit
             val stateTax = (totalRevenue * 0.05f).toLong()
@@ -5307,6 +5710,7 @@ val managers: StateFlow<List<com.example.data.CompanyManager>> = _managers.asSta
                 // Supabase veritabanıyla gerekli senkronizasyonu sağla
                 saveEconomicDataToDataStore(customPlayer = updatedPlayer, customBusinesses = updatedBizList)
                 syncCloudSaveToSupabase(force = true, immediate = true, customPlayer = updatedPlayer, customBusinesses = updatedBizList)
+                updateDailyQuestProgress(QuestType.RD_INVEST, 1L)
             } else {
                 val formattedCost = com.example.ui.components.formatCredit(upgradeCost)
                 SmartNotificationManager.show("Yetersiz bakiye! (Gerekli: $formattedCost)", "Insufficient balance! (Required: $formattedCost)", NotificationType.ALERT)

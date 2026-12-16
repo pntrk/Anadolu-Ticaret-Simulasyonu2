@@ -225,7 +225,9 @@ data class SupabasePlayerPayload(
             if (guildSharesJson.isNotBlank() && guildSharesJson != "null") put("player_guild_shares_json", guildSharesJson)
             if (guildBuyPricesJson.isNotBlank() && guildBuyPricesJson != "null") put("player_guild_buy_prices_json", guildBuyPricesJson)
             put("is_data_saved", true)
+            put("isDataSaved", true)
             put("has_set_warehouse", true)
+            put("hasSetWarehouse", true)
             put("last_saved_time", effectiveLastSavedTime)
             put("save_version", effectiveSaveVersion)
             put("backup_version", effectiveSaveVersion)
@@ -888,13 +890,25 @@ object SupabaseManager {
                 }
                 return itemsList.mapNotNull { obj ->
                     val id = (obj["id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
-                    val isHired = (obj["isHired"] as? JsonPrimitive)?.booleanOrNull
+                    val isHiredRaw = (obj["isHired"] as? JsonPrimitive)?.booleanOrNull
                         ?: (obj["is_hired"] as? JsonPrimitive)?.booleanOrNull
                         ?: ((obj["isHired"] as? JsonPrimitive)?.content?.let { it == "1" || it.equals("true", ignoreCase = true) })
                         ?: ((obj["is_hired"] as? JsonPrimitive)?.content?.let { it == "1" || it.equals("true", ignoreCase = true) })
                         ?: ((obj["isHired"] as? JsonPrimitive)?.intOrNull?.let { it == 1 })
                         ?: ((obj["is_hired"] as? JsonPrimitive)?.intOrNull?.let { it == 1 })
                         ?: false
+                    val isDiamondHired = (obj["purchasedWithDiamonds"] as? JsonPrimitive)?.booleanOrNull
+                        ?: (obj["purchased_with_diamonds"] as? JsonPrimitive)?.booleanOrNull
+                        ?: (obj["isPurchasedWithGems"] as? JsonPrimitive)?.booleanOrNull
+                        ?: (obj["is_purchased_with_gems"] as? JsonPrimitive)?.booleanOrNull
+                        ?: ((obj["purchasedWithDiamonds"] as? JsonPrimitive)?.content?.let { it == "1" || it.equals("true", ignoreCase = true) })
+                        ?: ((obj["purchased_with_diamonds"] as? JsonPrimitive)?.content?.let { it == "1" || it.equals("true", ignoreCase = true) })
+                        ?: false
+                    val assignedKey = (obj["assignedContextKey"] as? JsonPrimitive)?.content
+                        ?: (obj["assigned_context_key"] as? JsonPrimitive)?.content
+                        ?: (obj["assignedFacilityId"] as? JsonPrimitive)?.content
+                        ?: (obj["assigned_facility_id"] as? JsonPrimitive)?.content
+                        ?: ""
                     val level = (obj["level"] as? JsonPrimitive)?.intOrNull 
                         ?: (obj["level"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 1
                     val eff = (obj["efficiency"] as? JsonPrimitive)?.doubleOrNull 
@@ -923,6 +937,7 @@ object SupabaseManager {
                             ?: ((lObj["financialImpact"] ?: lObj["financial_impact"]) as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
                         logs.add(ManagerActionLogDto(logId, ts, lDesc, impact))
                     }
+                    val isHired = isHiredRaw || isDiamondHired || level > 1 || logs.isNotEmpty()
                     CompanyManagerDto(
                         id = id,
                         name = name,
@@ -931,10 +946,12 @@ object SupabaseManager {
                         level = level.coerceIn(1, 5),
                         dailySalary = sal,
                         efficiency = eff,
-                        isHired = isHired || level > 1 || logs.isNotEmpty(),
+                        isHired = isHired,
                         isActive = isActive,
                         description = desc,
-                        actionLogs = logs
+                        actionLogs = logs,
+                        purchasedWithDiamonds = isDiamondHired || isHired,
+                        assignedContextKey = assignedKey
                     )
                 }
             } catch (_: Exception) {
@@ -955,11 +972,18 @@ object SupabaseManager {
             val def = defaultList.find { it.id == id }
             
             val maxLevel = maxOf(loc?.level ?: 1, rem?.level ?: 1, 1).coerceIn(1, 5)
-            val hasHireEvidence = (rem?.isHired == true) || (loc?.isHired == true) || (maxLevel > 1) ||
+            val hasDiamondEvidence = (rem?.effectivePurchasedWithDiamonds == true) || (loc?.effectivePurchasedWithDiamonds == true)
+            val hasHireEvidence = (rem?.isHired == true) || (loc?.isHired == true) || hasDiamondEvidence || (maxLevel > 1) ||
                     (rem?.actionLogs?.isNotEmpty() == true) || (loc?.actionLogs?.isNotEmpty() == true) ||
                     (rem?.name?.isNotBlank() == true && rem.name != def?.name) ||
                     (loc?.name?.isNotBlank() == true && loc.name != def?.name)
             val isHired = hasHireEvidence
+            val isDiamondPurchased = hasDiamondEvidence || isHired || maxLevel > 1
+            val assignedContextKey = when {
+                rem?.effectiveAssignedContextKey?.isNotBlank() == true -> rem.effectiveAssignedContextKey
+                loc?.effectiveAssignedContextKey?.isNotBlank() == true -> loc.effectiveAssignedContextKey
+                else -> ""
+            }
             val eff = maxOf(loc?.efficiency ?: 1.0, rem?.efficiency ?: 1.0, if (maxLevel >= 5) 1.5 else 1.0)
             val name = when {
                 rem != null && rem.name.isNotBlank() && rem.name != def?.name -> rem.name
@@ -996,7 +1020,9 @@ object SupabaseManager {
                 isHired = isHired,
                 isActive = rem?.isActive ?: loc?.isActive ?: true,
                 description = desc,
-                actionLogs = logs
+                actionLogs = logs,
+                purchasedWithDiamonds = isDiamondPurchased,
+                assignedContextKey = assignedContextKey
             )
         }
         return AppJson.encodeToString(merged)
